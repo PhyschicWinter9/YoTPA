@@ -117,7 +117,7 @@ continuity decisions about in-memory counters.
 | DEBT-02 | F-05, F-06, F-08–F-11, F-13–F-15, F-18, F-20, F-24, F-30 | No live Paper run of the new teleport/back/reload/stats/shutdown wiring | Paper 1.21.x (and 26.x) test server, one full tpa → accept → countdown → teleport → /back cycle, `/tpareload` valid + invalid, toggles | Wiring bugs only visible at runtime | Yes |
 | DEBT-03 | F-04, F-05, F-06, F-12, F-24 | No Folia cross-region run | Folia 1.21.x with players in distinct regions | Region-ownership violations / races | Yes |
 | DEBT-04 | F-32 (permission scenarios) | LuckPerms not installed | LuckPerms on the test server | Bypass scenarios unexercised | Yes |
-| DEBT-05 | F-20, F-32 | No stress / benchmark run | Live server + `--stress` | Performance unmeasured | Yes |
+| DEBT-05 | F-20, F-32 | **Partly discharged (2026-12-15):** stress suite passed on Paper 26.1 (§10). Still missing: stress on Paper 1.21.x and Folia; no load beyond 5 bots | Same run on the other platforms | Larger player counts unmeasured | Yes (other platforms) |
 | DEBT-06 *(new)* | F-35, F-36, F-38 | CI/release workflows not executed on GitHub Actions (push/tag not authorized) | Push the branch; check the `ci.yml` run; release dry run on a fork or test tag | YAML/pin errors only surface on Actions | Yes |
 
 ---
@@ -130,7 +130,8 @@ CLAUDE.md §4.
 | Platform | Java | Phase 1 test type | Result | Notes |
 |---|---|---|---|---|
 | Paper 1.21.x | 21 | Compile against paper-api 1.21.11 + JUnit core tests | Build ✅, tests 46/46 ✅ | Live: historical bot-suite pass (v1.6.0 era) only; Phase 1 wiring unverified (DEBT-02) |
-| Paper 26.1 / 26.2 | 25 | none | — | Assumed (unchanged) |
+| Paper 26.1 | — | Live stress suite, 5 bots + admin (§10) | ✅ both gates pass, 0 errors/timeouts | Stress only; full functional suite not yet run |
+| Paper 26.2 | 25 | none | — | Assumed (unchanged) |
 | Paper 26.3 alpha | 25 | none in Phase 1 | — | Historical boots-clean pass (2026-09-17) predates these changes |
 | Folia 1.21.x | 21 | none | — | Partially tested historically; DEBT-03 |
 | Folia 26.x | — | — | N/A yet | No build to test (historical note) |
@@ -165,13 +166,13 @@ is out of scope and not proposed.
 | Check | Command | Result |
 |---|---|---|
 | Kotlin tests | `JAVA_HOME=<jdk21> ./gradlew clean build` | exit 0, BUILD SUCCESSFUL, **46 tests, 0 failed, 0 skipped** (Config 10, MessageFormat 6, Requests 8, Settings 2, StatsAndVersion 7, Teleports 13); 0 compiler warnings |
-| Offline harness | `node --test bot-test/test/runner.test.js` | **7 pass, 0 fail** |
+| Offline harness | `node --test bot-test/test/runner.test.js` | **9 pass, 0 fail** (RUN-08/09 added after Phase 1, §10) |
 | JS syntax | `node --check` on all `bot-test/*.js` | OK |
 | Mutations (scratch copy) | `scratchpad/mutate.sh` | Baseline pass. **All 9 killed**: M1 unconditional expiry, M2 no ownership guard, M2b no dispatch guard, M3 premature history, M4 invalid config published, M5 parsed placeholders, M6 runner exit code forced 0, M7 `/back` token ignored, M8 Int-only parsing. Repo untouched |
 | F-37 negative control | scratch `processResources` | Old config: exit 1 "Missing property (cost)"; new config: exit 0, `$cost` copied verbatim |
 | Release tag gate | local bash with 9 inputs | Only `v1.6.2`, `v10.0.33` accepted |
 | Artifact | `jar tf` / `javap` | `YoTPA-1.6.2.jar` 1,947,334 B (+39.1 KB vs baseline); major 65; `net/kyori` 0; unrelocated `org/bstats` 0; relocated bStats 19; test classes 0; `plugin.yml` version 1.6.2 / api 1.21 / folia-supported true |
-| Live integration / stress | — | **Blocked** (DEBT-01…05), not run |
+| Live integration / stress | — | Functional suite, LuckPerms and Folia still not run (DEBT-01…04). Stress passed on Paper 26.1 after Phase 1 (§10) |
 
 **Changed files**
 - Production: `YoTPA.kt`, `MessageManager.kt`, `PlayerMoveListener.kt`, `UpdateChecker.kt`,
@@ -248,3 +249,44 @@ sees "cancelled".
 version bump, release or deploy; no destructive cleanup or untracking. No `bun install`,
 Mineflayer, Paper/Folia downloads or LuckPerms; `run/` neither modified nor started; no GPanel and
 no production server access; `../MinecraftBot` not accessed. User skill folders are preserved.
+
+---
+
+## 10. Post-Phase 1: live stress verification (2026-12-15)
+
+You ran `bun run stress` against a Paper **26.1** test server (MC 26.1 protocol, default
+`config.yml`: request-timeout 60 s, request-cooldown 30 s). The server address and bot settings are
+in your local, uncommitted `bot-test/config.js`.
+
+The first runs exposed four **harness** problems: three bugs and one wait that did not match the
+server's config. None was a plugin bug; the plugin's replies were correct in every log.
+
+| # | Symptom | Root cause | Fix |
+|---|---|---|---|
+| 1 | Cooldown gate FAIL although every re-request was refused | Matched the word "cooldown"; the message says "…before sending another request" | Match the real default message (`MSG.COOLDOWN`) |
+| 2 | Expiry flood PASS although no request was created | Senders were on cooldown; the "sent" check matched `[YoTPA]` (contains "tpa") | `sendTpa` waits for "Teleport request sent to"; the gate fails if a request was not created |
+| 3 | Throughput timeouts, then ~22 s "latency" | Sender on the 30 s cooldown; the wait was then counted as latency | `sendTpa` waits out the reported cooldown and retries once; latency = send + accept only |
+| 4 | Expiry gate FAIL with live requests | Scenario waited 20 s, server timeout is 60 s (config, not a bug) | `--request-timeout=<s>` flag: wait = timeout + 2 s (default 20 s) |
+
+Offline tests added: RUN-08 (cooldown message parsing; the `[YoTPA]` prefix never matches),
+RUN-09 (flag parsing).
+
+**Final run:** `bun run stress --request-timeout=60`. It finished without the nonzero-exit error
+earlier runs printed.
+
+| Scenario | Avg | P95 | Errors | Gate |
+|---|---|---|---|---|
+| Rapid-fire /tpa × 8 | 12.8 ms | 14.0 ms | 0 | latency |
+| Concurrent 5-bot /tpa burst | 15.0 ms | 18.0 ms | 0 | latency |
+| Cooldown enforcement (5 rapid re-requests) | 12.5 ms | 13.0 ms | 0 | **PASS** |
+| Expiry flood (62 s wait) | 13.5 ms | 16.0 ms | 0 | **PASS** |
+| Throughput (3 full TPA cycles, send → accept) | 27.0 ms | 28.0 ms | 0 | latency |
+
+The earlier runs also showed Phase 1 behaviour working end to end on 26.1:
+- requests and denies;
+- cooldown refusals with rounded-up seconds;
+- countdown → teleport, including overlapping countdowns for different players.
+
+**Dispositions are unchanged.** This is stress coverage on one platform only. The
+runtime-dependent findings stay FIXED_RUNTIME_UNVERIFIED until the functional suite runs
+(DEBT-01/02).

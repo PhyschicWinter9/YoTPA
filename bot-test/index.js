@@ -20,6 +20,7 @@
  * Usage:
  *   bun run index.js            → full suite
  *   bun run index.js --stress   → stress tests only
+ *   add --request-timeout=<s>  → server's request-timeout, sets the expiry-flood wait (default 20 s)
  *   bun run index.js --quick    → functional tests only (skip stress)
  *
  * Preconditions: admin bot is OP; recommended test config in config.js;
@@ -33,7 +34,7 @@ import {
   tpToPlayer, resetAllToSpawn, announce,
 } from "./admin.js";
 import { checkPluginVersion, buildVersion } from "./version-check.js";
-import { createRunner, exitCodeFor, printSummary, SkipError } from "./runner.js";
+import { createRunner, exitCodeFor, printSummary, SkipError, expiryWaitMs } from "./runner.js";
 import {
   stressRapidTpa,
   stressConcurrentRequests,
@@ -683,7 +684,7 @@ async function main() {
       await sleep(3000);
       stressResults.push(await stressCooldownEnforcement(bots));
       await sleep(3000);
-      stressResults.push(await stressExpiryFlood(bots, 20000));
+      stressResults.push(await stressExpiryFlood(bots, expiryWaitMs(process.argv.slice(2))));
       await sleep(3000);
       stressResults.push(await stressThroughput(bots, 3));
       printStressSummary(stressResults);

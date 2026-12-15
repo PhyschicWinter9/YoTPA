@@ -54,3 +54,29 @@ export function printSummary(results, log = console) {
   for (const r of results) log.log(`  ${icon[r.status]}  ${r.name}${r.err ? `  →  ${r.err}` : ""}`);
   log.log(`\n  ${passed}/${total} passed, ${failed} failed, ${skipped} skipped\n${"═".repeat(60)}\n`);
 }
+
+/** Default-message markers the stress harness matches (never the "[YoTPA]" prefix, which contains "tpa"). */
+export const MSG = {
+  SENT: "teleport request sent to",
+  COOLDOWN: "before sending another request",
+  ACCEPTED: "you accepted",
+  NO_PENDING: "no pending",
+  EXPIRED: "has expired",
+};
+
+/** Seconds left in a request-cooldown refusal, or null if `text` is not one. */
+export function cooldownWaitSeconds(text) {
+  if (!text.toLowerCase().includes(MSG.COOLDOWN)) return null;
+  const m = /wait\s+(\d+)\s+second/i.exec(text);
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * Expiry-flood wait: `--request-timeout=<seconds>` (the server's config value) + 2 s margin.
+ * Defaults to 20 s, which suits the recommended fast test config (request-timeout: 15).
+ */
+export function expiryWaitMs(argv) {
+  const arg = argv.find((a) => a.startsWith("--request-timeout="));
+  const seconds = arg ? Number(arg.split("=")[1]) : NaN;
+  return Number.isInteger(seconds) && seconds > 0 ? (seconds + 2) * 1000 : 20000;
+}

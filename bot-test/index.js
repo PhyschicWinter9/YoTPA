@@ -30,6 +30,7 @@
 
 import { BOT_NAMES, ADMIN, DELAY } from "./config.js";
 import { createBot, createBots, sleep } from "./bot-factory.js";
+import { setBotResolver } from "./admin.js";
 import {
   tpToSpawn, tpFarAway, tpToNether, tpToEnd,
   tpToPlayer, resetAllToSpawn, announce,
@@ -52,9 +53,15 @@ const QUICK       = ARGS.has("--quick");  // skip stress
 // --request-cooldown=<s> / --back-cooldown=<s>: the server's values (default: fast test config 5 / 10)
 const ledger = createCooldownLedger(cooldownArgs(process.argv.slice(2)));
 
-/** Record this bot's plugin cooldowns from the replies it receives. */
+const liveBots = new Map();
+setBotResolver((name) => liveBots.get(name));
+
+/** Record this bot's plugin cooldowns from its replies; register it for placement checks; log deaths. */
 function track(bot) {
+  liveBots.set(bot.username, bot);
   bot.on("message", (msg) => ledger.observe(bot.username, msg.toString()));
+  // intentional in B8/B9/B10 (/kill, PvP); anywhere else a death points at the environment
+  bot.on("death", () => console.log(`  ☠  ${bot.username} died`));
   return bot;
 }
 
@@ -151,11 +158,24 @@ async function requireLuckPerms(admin) {
   }
 }
 
-/** Refuse to touch a node the account already has explicitly: the cleanup `unset` would destroy it. */
-async function requireNoExplicitNode(admin, name, node) {
+/** Read whether `name` has an explicit assignment of `node` ("present" / "absent" / "unknown"). */
+async function nodeState(admin, name, node) {
   const lines = await collectMessages(admin, async () => admin.chat(`/lp user ${name} permission info`), 2000);
   // a reply about this user must have arrived, or "absent" would be a guess
-  const state = lines.some((l) => l.toLowerCase().includes(name.toLowerCase())) ? explicitNodeState(lines, node) : "unknown";
+  return lines.some((l) => l.toLowerCase().includes(name.toLowerCase())) ? explicitNodeState(lines, node) : "unknown";
+}
+
+/** Remove the temporary node and prove it is gone (the account is back to its original state). */
+async function restoreNode(admin, name, node) {
+  admin.chat(`/lp user ${name} permission unset ${node}`);
+  await sleep(1000);
+  const state = await nodeState(admin, name, node);
+  if (state !== "absent") throw new Error(`cleanup: ${node} on ${name} is "${state}" after unset — restore it by hand`);
+}
+
+/** Refuse to touch a node the account already has explicitly: the cleanup `unset` would destroy it. */
+async function requireNoExplicitNode(admin, name, node) {
+  const state = await nodeState(admin, name, node);
   if (state !== "absent") {
     throw new SkipError(`${name}: ${state === "present" ? "already has an explicit" : "could not confirm no"} ${node} assignment — not overwriting it`);
   }
@@ -425,8 +445,7 @@ async function scenarioBackNoPermission(bots, admin) {
   try {
     await expectMessage(bot, "permission", () => bot.chat("/back"));
   } finally {
-    admin.chat(`/lp user ${bot.username} permission unset yotpa.back`);
-    await sleep(1000);
+    await restoreNode(admin, bot.username, "yotpa.back");
   }
 }
 
@@ -530,8 +549,7 @@ async function scenarioBackCooldownBypass(bots, admin) {
     const text = lines.join(" ").toLowerCase();
     assert(text.includes("previous location"), `bypass user expected "no previous location", got "${text}"`);
   } finally {
-    admin.chat(`/lp user ${sender.username} permission unset yotpa.bypass.back-cooldown`);
-    await sleep(500);
+    await restoreNode(admin, sender.username, "yotpa.bypass.back-cooldown");
   }
   await resetAllToSpawn(admin, [sender, target]);
 }

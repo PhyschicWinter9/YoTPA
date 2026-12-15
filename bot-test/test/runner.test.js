@@ -1,7 +1,7 @@
 // Offline checks for the bot-suite runner (no server, no mineflayer): node --test bot-test/test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createRunner, exitCodeFor, summarize, SkipError, cooldownWaitSeconds, expiryWaitMs, createCooldownLedger, cooldownArgs, explicitNodeState, safePlaceCommand } from "../runner.js";
+import { createRunner, exitCodeFor, summarize, SkipError, cooldownWaitSeconds, expiryWaitMs, createCooldownLedger, cooldownArgs, explicitNodeState, safePlaceCommand, placementProblem } from "../runner.js";
 import { buildVersion } from "../version-check.js";
 
 const quiet = { log() {}, error() {} };
@@ -104,4 +104,17 @@ test("RUN-13 admin placement uses a safe surface spot near the configured x/z, b
     "/execute in minecraft:overworld run spreadplayers 1000 1000 0 16 false TestBot_Alpha");
   assert.equal(safePlaceCommand("TestBot_Alpha", { dim: "minecraft:the_nether", x: 0, y: 64, z: 0 }),
     "/execute in minecraft:the_nether run spreadplayers 0 0 0 16 under 110 false TestBot_Alpha");
+});
+
+test("RUN-14 placement check: right dimension, near the target, alive, standing still", () => {
+  const target = { dim: "minecraft:the_nether", x: 0, y: 64, z: 0 };
+  const ok = { dimension: "the_nether", position: { x: 5, y: 70, z: -9 }, healthBefore: 20, health: 20, yLater: 70 };
+  assert.equal(placementProblem(target, ok), null);
+  assert.match(placementProblem(target, { ...ok, dimension: "minecraft:overworld" }), /dimension/);
+  assert.match(placementProblem(target, { ...ok, position: { x: 400, y: 70, z: 0 } }), /blocks from/);
+  assert.match(placementProblem(target, { ...ok, health: 0 }), /dead|health/);
+  assert.match(placementProblem(target, { ...ok, health: 12 }), /health/);  // took damage: lava, suffocation
+  assert.equal(placementProblem(target, { ...ok, healthBefore: 15, health: 15 }), null); // already hurt, lost nothing
+  assert.match(placementProblem(target, { ...ok, yLater: 61 }), /falling|moving/);
+  assert.equal(placementProblem({ ...target, dim: "minecraft:overworld" }, { ...ok, dimension: "minecraft:overworld" }), null);
 });

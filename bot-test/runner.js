@@ -135,3 +135,19 @@ export function safePlaceCommand(playerName, pos) {
   const under = pos.dim.endsWith("the_nether") ? " under 110" : "";
   return `/execute in ${pos.dim} run spreadplayers ${pos.x} ${pos.z} 0 16${under} false ${playerName}`;
 }
+
+/**
+ * Why a bot is NOT safely placed at `target` (null = fine). `state` is read after the move settles:
+ * dimension, position, health (and health before the move), and y again a moment later. Any
+ * health lost during placement fails it: lava, suffocation or drowning show up before death.
+ */
+export function placementProblem(target, state) {
+  const short = (d) => String(d).replace(/^minecraft:/, "");
+  if (short(state.dimension) !== short(target.dim)) return `in dimension ${short(state.dimension)}, expected ${short(target.dim)}`;
+  const off = Math.hypot(state.position.x - target.x, state.position.z - target.z);
+  if (off > 24) return `${off.toFixed(1)} blocks from (${target.x}, ${target.z}), expected within 24`;
+  if (state.health <= 0) return "dead after placement";
+  if (state.health < state.healthBefore) return `lost health ${state.healthBefore} → ${state.health} after placement (hazard: lava, suffocation, drowning?)`;
+  if (Math.abs(state.yLater - state.position.y) > 0.5) return `still falling or moving (y ${state.position.y.toFixed(1)} → ${state.yLater.toFixed(1)})`;
+  return null;
+}

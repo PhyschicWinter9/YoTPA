@@ -1,7 +1,7 @@
 // Offline checks for the bot-suite runner (no server, no mineflayer): node --test bot-test/test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createRunner, exitCodeFor, summarize, SkipError, cooldownWaitSeconds, expiryWaitMs } from "../runner.js";
+import { createRunner, exitCodeFor, summarize, SkipError, cooldownWaitSeconds, expiryWaitMs, createCooldownLedger, cooldownArgs, explicitNodeState, safePlaceCommand } from "../runner.js";
 import { buildVersion } from "../version-check.js";
 
 const quiet = { log() {}, error() {} };
@@ -61,4 +61,47 @@ test("RUN-09 --request-timeout sets the expiry wait (timeout + 2 s), default 20 
   assert.equal(expiryWaitMs(["--stress", "--request-timeout=60"]), 62000);
   assert.equal(expiryWaitMs(["--request-timeout=abc"]), 20000);
   assert.equal(expiryWaitMs(["--request-timeout=0"]), 20000);
+});
+
+test("RUN-10 cooldown ledger: waits only after a real send or /back success, per bot and kind", () => {
+  let t = 0;
+  const ledger = createCooldownLedger({ request: 30, back: 10 }, () => t);
+  assert.equal(ledger.waitMs("A", "request"), 0);
+  ledger.observe("A", "[YoTPA] Teleport request sent to B");
+  ledger.observe("A", "[YoTPA] You need to wait 29 seconds before sending another request."); // refusal starts nothing
+  t = 1000;
+  assert.equal(ledger.waitMs("A", "request"), 30000); // 30 s + 1 s margin - 1 s elapsed
+  assert.equal(ledger.waitMs("A", "back"), 0);
+  assert.equal(ledger.waitMs("B", "request"), 0);
+  ledger.observe("A", "[YoTPA] Teleporting back to your previous location.");
+  t = 12000;
+  assert.equal(ledger.waitMs("A", "back"), 0);
+  assert.equal(ledger.waitMs("A", "request"), 19000);
+});
+
+test("RUN-11 cooldown flags default to the fast test config; bad values ignored", () => {
+  assert.deepEqual(cooldownArgs([]), { request: 5, back: 10 });
+  assert.deepEqual(cooldownArgs(["--request-cooldown=30", "--back-cooldown=30"]), { request: 30, back: 30 });
+  assert.deepEqual(cooldownArgs(["--request-cooldown=-1", "--back-cooldown=x"]), { request: 5, back: 10 });
+  assert.deepEqual(cooldownArgs(["--back-cooldown=0"]), { request: 5, back: 0 });
+});
+
+test("RUN-12 permission precondition: unset is only safe when the node has no explicit assignment", () => {
+  const none = "TestBot_Epsilon does not have any permissions set.";
+  assert.equal(explicitNodeState([none], "yotpa.back"), "absent");
+  assert.equal(explicitNodeState(["TestBot_Epsilon's Permissions:", "> yotpa.back (false)"], "yotpa.back"), "present");
+  // a different node that merely starts with the same text is not this node
+  assert.equal(explicitNodeState(["TestBot_Epsilon's Permissions:", "> yotpa.back-extra (true)"], "yotpa.back"), "absent");
+  // a reply without the listing header or the "none set" line proves nothing (listing may still be on its way)
+  assert.equal(explicitNodeState(["[LP] Loading TestBot_Epsilon..."], "yotpa.back"), "unknown");
+  assert.equal(explicitNodeState(["> yotpa.bypass.back-cooldown (true)"], "yotpa.bypass.back-cooldown"), "present");
+  // no reply at all: cannot confirm, so the scenario must not touch the node
+  assert.equal(explicitNodeState([], "yotpa.back"), "unknown");
+});
+
+test("RUN-13 admin placement uses a safe surface spot near the configured x/z, below the Nether roof", () => {
+  assert.equal(safePlaceCommand("TestBot_Alpha", { dim: "minecraft:overworld", x: 1000, y: 64, z: 1000 }),
+    "/execute in minecraft:overworld run spreadplayers 1000 1000 0 16 false TestBot_Alpha");
+  assert.equal(safePlaceCommand("TestBot_Alpha", { dim: "minecraft:the_nether", x: 0, y: 64, z: 0 }),
+    "/execute in minecraft:the_nether run spreadplayers 0 0 0 16 under 110 false TestBot_Alpha");
 });

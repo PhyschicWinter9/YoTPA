@@ -186,22 +186,23 @@ export async function stressConcurrentRequests(bots) {
     [bots[4], bots[0]],
   ];
 
-  // Fire all 5 requests at the same instant — stresses ConcurrentHashMap writes
+  // Fire all 5 requests at the same instant — stresses ConcurrentHashMap writes.
+  // Only real sends count; a cooldown refusal (left by an earlier scenario) is not a request.
   const start = Date.now();
+  let refused = 0;
   await Promise.all(
     pairs.map(async ([sender, target]) => {
-      const latency = await measureLatency(
-        sender,
-        "tpa",
-        () => sender.chat(`/tpa ${target.username}`),
-        6000
-      );
-      if (latency === null) metrics.timeout();
-      else metrics.record(latency);
+      const t0 = Date.now();
+      const reply = await firstMessage(sender, [MSG.SENT, MSG.COOLDOWN],
+        () => sender.chat(`/tpa ${target.username}`), 6000);
+      if (reply === null) metrics.timeout();
+      else if (reply === MSG.COOLDOWN) refused++;
+      else metrics.record(Date.now() - t0);
     })
   );
   const wall = Date.now() - start;
-  console.log(`  All 5 requests processed in ${wall} ms wall time`);
+  console.log(`  ${metrics.count}/${pairs.length} requests created in ${wall} ms wall time`);
+  if (refused > 0) console.log(`  ⚠️  ${refused} refused by a running cooldown — not a concurrency result (pass --request-cooldown=<s>)`);
 
   // Deny all pending requests to clean up
   await sleep(500);

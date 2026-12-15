@@ -13,16 +13,17 @@
 
 import { ADMIN } from "./config.js";
 import { sleep } from "./bot-factory.js";
+import { safePlaceCommand } from "./runner.js";
 
 /**
- * Teleport a player to an exact coordinate in a dimension.
- * Uses /execute in <dimension-id> run tp to handle cross-world.
+ * Place a player on a safe surface spot near a coordinate in a dimension (pos.y is unused).
+ * Uses /execute in <dimension-id> run spreadplayers to handle cross-world.
  * @param {import("mineflayer").Bot} adminBot
  * @param {string} playerName
  * @param {{ dim: string, x: number, y: number, z: number }} pos
  */
 export async function tpToPos(adminBot, playerName, pos) {
-  adminBot.chat(`/execute in ${pos.dim} run tp ${playerName} ${pos.x} ${pos.y} ${pos.z}`);
+  adminBot.chat(safePlaceCommand(playerName, pos));
   // Cross-world teleport takes longer — allow 2.5s for chunk loading
   await sleep(2500);
 }
@@ -36,7 +37,7 @@ export async function tpToPlayer(adminBot, fromName, toName) {
 }
 
 /**
- * Teleport a player to the overworld spawn (0 64 0).
+ * Place a player near the overworld spawn position.
  */
 export async function tpToSpawn(adminBot, playerName) {
   return tpToPos(adminBot, playerName, ADMIN.positions.spawn);

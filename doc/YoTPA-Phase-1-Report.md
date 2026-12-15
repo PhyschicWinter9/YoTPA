@@ -89,7 +89,7 @@ AL = ACCEPTED_LIMITATION, DEF = DEFERRED.
 | F-32 | FRU | Scenarios only logged. Every scenario now hard-asserts (messages, dimension, distance); stress gates set `ok` | `node --check` | DEBT-01/02 |
 | F-33 | FV | npm scripts pointed at nonexistent `scenarios/*.js`. Replaced with real entry points | File existence | — |
 | F-34 | FV | Hard-coded 1.6.1. Expected version is read from `build.gradle.kts` (config fallback 1.6.2) | RUN-07 | — |
-| F-35 | FRU | No behavioral gate. CI `build` runs JUnit (46 tests) + offline runner tests | Local run | Workflow not executed on Actions (DEBT-06) |
+| F-35 | FV | No behavioral gate. CI `build` runs JUnit (46 tests) + offline runner tests | Local run; **CI succeeded on Actions at `1980537`, `378ad61`, `c975443` (§11.5)** | — (moved FRU → FV in 01H–01I) |
 | F-36 | FRU | `${{ inputs.tag }}` interpolated into shell. Inputs now arrive via `env:`; strict `^v[0-9]+\.[0-9]+\.[0-9]+$` | 9 hostile inputs locally; 0 `${{ }}` in `run:` | DEBT-06 |
 | F-37 | FV | `messages.yml` was Groovy-expanded. Only `plugin.yml` is expanded; CI guard narrowed | Scratch build: old config fails on `$cost`, new passes and copies it verbatim | — |
 | F-38 | FRU | Mutable tags. All third-party actions pinned to commit SHAs resolved via `git ls-remote` (annotated `gradle/actions` v4 dereferenced) | Static | DEBT-06; pins need periodic bumps |
@@ -98,10 +98,11 @@ AL = ACCEPTED_LIMITATION, DEF = DEFERRED.
 | F-41 | DEF | Ignore rules don't untrack. `.kotlin/`, `run/` rules added; `git rm --cached` set listed in §6 awaiting approval | `git check-ignore` | Same |
 | F-42 | FV | README badges (Paper 1.21.11+, Kotlin 2.3.0), removed nonexistent `/tpacancel` and `/tpatoggle` and the unsupported 500+ / % claims, real permissions and thresholds; CLAUDE.md architecture refreshed | Static | — |
 
-**Totals:** FIXED_VERIFIED 15 (F-01, 02, 03, 07, 17, 19, 22, 23, 26, 28, 31, 33, 34, 37, 42) ·
-FIXED_RUNTIME_UNVERIFIED 20 (F-04, 05, 06, 08, 09, 10, 11, 12, 13, 14, 15, 18, 20, 24, 29, 30, 32,
-35, 36, 38) · PARTIALLY_FIXED 1 (F-16) · ACCEPTED_LIMITATION 2 (F-25, 27) · DEFERRED 4 (F-21, 39,
-40, 41) · OPEN 0 · ALREADY_FIXED 0 · FALSE_POSITIVE 0 · BLOCKED 0 → **15 + 20 + 1 + 2 + 4 = 42**.
+**Totals (after 01H–01I, §11):** FIXED_VERIFIED 16 (F-01, 02, 03, 07, 17, 19, 22, 23, 26, 28, 31, 33, 34, 35, 37, 42) ·
+FIXED_RUNTIME_UNVERIFIED 19 (F-04, 05, 06, 08, 09, 10, 11, 12, 13, 14, 15, 18, 20, 24, 29, 30, 32,
+36, 38) · PARTIALLY_FIXED 1 (F-16) · ACCEPTED_LIMITATION 2 (F-25, 27) · DEFERRED 4 (F-21, 39,
+40, 41) · OPEN 0 · ALREADY_FIXED 0 · FALSE_POSITIVE 0 · BLOCKED 0 → **16 + 19 + 1 + 2 + 4 = 42**.
+At Phase 1 close it was 15 FV / 20 FRU; the only change is F-35.
 Per package: 01A 5 · 01B 7 · 01C 7 · 01D 6 · 01E 9 · 01F 6 · 01G 2 = 42.
 
 No accepted limitation weakens a mandatory safety invariant. F-25 and F-27 are labelling and
@@ -110,6 +111,8 @@ continuity decisions about in-memory counters.
 ---
 
 ## 4. Verification debt register
+
+> Superseded status: see §11.7 (2026-12-15). DEBT-06 is split there into 06a CI (closed) and 06b release workflow (open).
 
 | ID | Related findings | Missing verification / reason | Needed environment / action | Risk | Blocks FULLY VERIFIED |
 |---|---|---|---|---|---|
@@ -130,11 +133,13 @@ CLAUDE.md §4.
 | Platform | Java | Phase 1 test type | Result | Notes |
 |---|---|---|---|---|
 | Paper 1.21.x | 21 | Compile against paper-api 1.21.11 + JUnit core tests | Build ✅, tests 46/46 ✅ | Live: historical bot-suite pass (v1.6.0 era) only; Phase 1 wiring unverified (DEBT-02) |
-| Paper 26.1 | — | Live stress suite, 5 bots + admin (§10) | ✅ both gates pass, 0 errors/timeouts | Stress only; full functional suite not yet run |
+| Paper 26.1 | — | Live stress suite, 5 bots + admin (§10) | ✅ both gates pass, 0 errors/timeouts | **Stress verified** (historical); functional suite not run |
+| Paper 26.4 build 70-alpha (rev a9c5720) | 25 | Startup log, 2026-12-15 (§11.1) | ✅ enabled clean | **Startup verified** only; functional/permission/stress blocked (isolation) |
+| Folia 26.3 build 31-stable (rev 78a3f62) | 25 | Startup log, 2026-12-15 (§11.1) | ✅ enabled clean | **Startup verified** only; cross-region not verified (DEBT-03) |
 | Paper 26.2 | 25 | none | — | Assumed (unchanged) |
 | Paper 26.3 alpha | 25 | none in Phase 1 | — | Historical boots-clean pass (2026-09-17) predates these changes |
 | Folia 1.21.x | 21 | none | — | Partially tested historically; DEBT-03 |
-| Folia 26.x | — | — | N/A yet | No build to test (historical note) |
+| Folia 26.1/26.2 | — | — | — | Assumed |
 | Spigot | — | — | Not supported | Paper-only APIs |
 
 Artifact: Java 21 bytecode (major 65), `api-version: 1.21`, `folia-supported: true`, same floors.
@@ -166,7 +171,7 @@ is out of scope and not proposed.
 | Check | Command | Result |
 |---|---|---|
 | Kotlin tests | `JAVA_HOME=<jdk21> ./gradlew clean build` | exit 0, BUILD SUCCESSFUL, **46 tests, 0 failed, 0 skipped** (Config 10, MessageFormat 6, Requests 8, Settings 2, StatsAndVersion 7, Teleports 13); 0 compiler warnings |
-| Offline harness | `node --test bot-test/test/runner.test.js` | **9 pass, 0 fail** (RUN-08/09 added after Phase 1, §10) |
+| Offline harness | `node --test bot-test/test/runner.test.js` | **12 pass, 0 fail** (RUN-08/09 after Phase 1, §10; RUN-10–12 in 01H–01I, §11) |
 | JS syntax | `node --check` on all `bot-test/*.js` | OK |
 | Mutations (scratch copy) | `scratchpad/mutate.sh` | Baseline pass. **All 9 killed**: M1 unconditional expiry, M2 no ownership guard, M2b no dispatch guard, M3 premature history, M4 invalid config published, M5 parsed placeholders, M6 runner exit code forced 0, M7 `/back` token ignored, M8 Int-only parsing. Repo untouched |
 | F-37 negative control | scratch `processResources` | Old config: exit 1 "Missing property (cost)"; new config: exit 0, `$cost` copied verbatim |
@@ -290,3 +295,189 @@ The earlier runs also showed Phase 1 behaviour working end to end on 26.1:
 **Dispositions are unchanged.** This is stress coverage on one platform only. The
 runtime-dependent findings stay FIXED_RUNTIME_UNVERIFIED until the functional suite runs
 (DEBT-01/02).
+
+---
+
+## 11. Phase 01H–01I: final verification and release readiness (2026-12-15)
+
+Spec: `doc/prompt/YoTPA-Phase-01H-01I-Final-Verification-and-Release-Readiness.md`.
+Baseline: `dev/stability` at `c975443` (in sync with origin), version 1.6.2. The only pre-existing
+working-tree change was your local `bot-test/config.js` (server address, port, MC version), which
+was left untouched.
+
+**Outcome: IMPLEMENTATION COMPLETE — VERIFICATION DEFERRED.** Every local gate passes. No live
+functional, permission, Folia or new-platform stress run happened in this phase, because the
+pre-test gate below failed on network isolation. Phase 2 should start only if you explicitly accept
+the outstanding runtime risk, or after the runs in §11.8.
+
+### 11.1 Pre-test gate (read-only panel inspection of the two designated servers only)
+
+| Check | Paper test server | Folia test server | Gate |
+|---|---|---|---|
+| State / image | running, Java 25 image | running, Java 25 image | ✅ |
+| YoTPA config | 60 / 30 / 5 / 30 (timeout / cooldown / delay / back-cooldown), mode AUTO | same | ✅ recorded; the harness now takes these as flags |
+| YoTPA startup | enabled 21:04:16, AUTO → HIGH_PERFORMANCE, messages, bStats, update check, no errors | enabled 21:27:04, same, update check on the Folia async scheduler | ✅ startup only |
+| Plugins | LuckPerms 5.5.95, ViaVersion/ViaBackwards 5.13.0, spark, YoTPA 1.6.2 | same | ✅ |
+| Deployed JAR identity | 1,947,334 B, uploaded 20:28 | 1,947,334 B, uploaded 21:13 | ❌ **unproven**: rebuilding this source gives a different SHA-256 (`a8c44a03…` now vs `97739fb5…` at 20:25), so builds are not byte-reproducible. The deployed file's own hash is needed. **Update (21:59):** with your approval, this build (SHA-256 `a8c44a03…`, 1,947,334 B) was uploaded to `plugins/update/` on both servers (HTTP 200, sizes match). Both servers were restarted at 22:00 with your approval; the update folders emptied (the live JARs were swapped, Folia JAR mtime 22:00:10), YoTPA 1.6.2 enabled clean on both, and there were no exceptions in either log. **The deployed artifact is now this build** |
+| Network isolation | public address, `online-mode=false` | public address, `online-mode=false` | ❌ **not isolated** |
+| OP state | `ops.json` holds `TestBot_Adminz` (level 4) | `ops.json` empty | ❌ Paper: anyone can join as that name and get OP. Folia: the admin scenarios cannot run |
+| Protocol | ViaVersion present; Mineflayer handshakes as 26.1 (your local config) | same | ⚠️ the server/client version pair must be recorded per run |
+
+By the spec's rules, no bots may run and no OP may be granted while isolation is unverified. All
+live work stayed blocked. Everything that could be checked locally was.
+
+### 11.2 Harness defects found and fixed (RED → GREEN, offline 9 → 13; H-1…H-6)
+
+| # | Defect | Evidence | Fix | Test |
+|---|---|---|---|---|
+| H-1 | The functional suite assumes the fast test config (cooldowns 5 / 10). On the designated servers (30 / 30), almost every scenario after the first would fail on a cooldown refusal, not on a plugin defect | Server configs above; ~14 request/back sends reuse the same bots within seconds | `createCooldownLedger` records each bot's request and `/back` cooldown start from the plugin's own replies; `pace()` waits it out before steps that need a fresh allowance. New flags `--request-cooldown=<s>` and `--back-cooldown=<s>` (defaults 5 / 10) | RUN-10, RUN-11 |
+| H-2 | B10 got its fresh `/back` location from a second TPA. Waiting out a 30 s request cooldown lets a 30 s back cooldown expire, so the scenario would fail on any server where they are equal | Timing analysis | The fresh location now comes from an admin `/kill` (death spot), so no new request is needed | covered by H-1 ledger tests; scenario is live-only |
+| H-3 | B5/B11 cleanup `permission unset` would destroy an explicit assignment the account already had | Code review (spec §01H.3) | `requireNoExplicitNode` reads `/lp user <name> permission info` first and SKIPs (never PASS) unless the node is explicitly absent. No reply → SKIP | RUN-12 |
+| H-5 | B3 "single-use" passed on the "wait" reply. `/back` checks the cooldown before the saved location, so with any back-cooldown > 0 it passed even if the location was never consumed (a false PASS) | Independent review; confirmed at `YoTPA.kt:386-399` | B3 waits out the back cooldown, then requires "no previous location" | live-only scenario; pacing covered by RUN-10 |
+| H-6 | First live functional run (Paper 26.4, 22:01–22:17) failed several scenarios through the environment, not the plugin. Fixed-Y admin teleports put bots inside terrain on the new world: they suffocated, landed in Nether lava, drowned at 1000/1000, and mobs killed them at night (admin included). A death correctly cancels the countdown and respawns the bot, which fails the position asserts | Server log: deaths seconds after accepts (e.g. B1 Alpha drowned 3 s after `/tpaccept`); Nether scenarios stopped before `/tpa`; no exceptions | `tpToPos` uses `/spreadplayers` (safe surface within 16 blocks; Nether `under 110`); no scenario depends on exact coordinates | RUN-13 |
+| H-4 | The 5-bot concurrent burst counted a cooldown refusal as a processed request (your 26.1 log: Alpha "wait 4 seconds" inside the burst) | Stress log 2026-12-15 | All bots are paced before the burst; only "Teleport request sent to" counts; refusals are reported separately | ledger tests; burst is latency-only (no gate) |
+
+Re-checked from 01H.1 and still correct: both stress gates use the real messages; expiry waits
+timeout + 2 s; throughput latency excludes cooldown waits; exit code is nonzero on any failure,
+stress gate or crash (RUN-05/06). The harness tells apart request created (`MSG.SENT`), cooldown
+refusal (`MSG.COOLDOWN`), acceptance (`MSG.ACCEPTED`), and teleport completion (success message
+plus position and dimension checks in `acceptAndVerify`). The rapid-fire metric still times any
+reply, refusals included, which is fine for a latency-only row.
+
+### 11.3 Permission contract: static evidence (01H.3)
+
+| Node | Enforced by | Evidence |
+|---|---|---|
+| `yotpa.use` | `plugin.yml` command `permission:` (Bukkit checks it before the executor) | 4 commands declare it; no handler re-check (CLAUDE.md wording corrected) |
+| `yotpa.back` | handler | `YoTPA.kt` `handleBackCommand`, first check |
+| `yotpa.bypass.cooldown` | handler, at validation and when setting | `validateTeleportRequest`, `updateCooldown` |
+| `yotpa.bypass.back-cooldown` | handler | skips only the cooldown block; permission and single-use history still apply (B11 asserts "no previous location") |
+| `yotpa.bypass.timeout` | snapshot at request creation | `storeRequest`; affects expiry only |
+| `yotpa.reload` / `.stats` / `.info` | `plugin.yml` plus handler | handler checks at the start of each command |
+| `yotpa.admin` | `UpdateChecker.isAdmin` | `hasPermission("yotpa.admin") || isOp`: by documented contract, a raw OP is notified even when the node is explicitly denied |
+| `yotpa.*` | `plugin.yml` children | all 9 nodes listed |
+
+No live permission run (DEBT-04 stays open). The Paper test admin is OP by design; no `TestBot_*`
+player bot holds OP on either server.
+
+### 11.4 Folia static audit (01H.4)
+
+Clean on every class in the folia-safety-audit checklist:
+- **Cross-region entity access:** location reads happen on the owner (`teleporter.scheduler` at
+  countdown start; `destination.location` read inside `destination.scheduler`; the death spot is
+  saved in the player's own death event).
+- **Sounds:** use the entity-emitter overload.
+- **Schedulers:** entity / global-region / async on Folia, Bukkit only behind `!isFolia`.
+- **Start/cancel race:** the start runs on the teleporter's scheduler, and a stale-task guard
+  covers the rest.
+- **Null registration and the retired callback:** both end the op.
+- **Off-thread work:** the expiry sweep makes no Bukkit calls.
+- **Shutdown:** `running` flag; the Folia tasks' stale guard cancels them once `ops` is cleared.
+
+The deterministic JUnit tests (TeleportsTest 13, RequestsTest 8) cover the interleavings bots cannot
+force: stale callbacks, exact-instance completion, a single dispatch, and `/back` attempt tokens.
+**No Folia runtime evidence:** DEBT-03 stays open.
+
+### 11.5 Build, artifact and CI (01I.2)
+
+| Check | Command | Result |
+|---|---|---|
+| Clean build, tests forced to rerun | `JAVA_HOME=<jdk-21.0.8.9> ./gradlew clean build --rerun-tasks --no-build-cache` | exit 0; JUnit **46 / 46**, 0 skipped (Config 10, MessageFormat 6, Requests 8, Settings 2, StatsAndVersion 7, Teleports 13) |
+| Offline harness | `node --test bot-test/test/runner.test.js` | **12 / 12**, 0 skipped |
+| JS syntax | `node --check` on all 9 harness files | all OK |
+| JAR | `build/libs/YoTPA-1.6.2.jar` | 1,947,334 B, SHA-256 `a8c44a035fce3955ccade712970bc3340e5f2cd7b274bfd5320b14b903a79970` |
+| `plugin.yml` | from the JAR | version 1.6.2, api-version 1.21, folia-supported true, main `com.relaxlikes.yoTPA.YoTPA` |
+| Bytecode | class major versions | 42 plugin classes at 65 (Java 21); 14 relocated bStats classes at 52 |
+| Shading | entry scan | Kotlin stdlib 1,033 entries; bStats only under `com/relaxlikes/yotpa/lib/bstats/` (0 under `org/bstats/`); Adventure 0 |
+| Resources | entry scan | `plugin.yml`, `config.yml`, `messages.yml` present |
+| GitHub Actions CI | public API | `CI` succeeded on push at `1980537`, `378ad61`, `c975443` |
+| Release workflow | public API + local dry run | last real run: `v1.6.2` at `55d67db` (before Phase 1 changed the workflow). Dry run of the version-match and changelog-extraction steps passes for 1.6.2. Publication itself is unexercised |
+
+### 11.6 Independent review (01I.1)
+
+A separate reviewer read this phase's harness diff (§11.2) against the plugin source. It confirmed
+one defect, H-5, which was pre-existing since Phase 1 and is now fixed. It also confirmed that pacing
+covers every send expecting success, and that no paced step defeats its scenario: the cooldown
+scenario's second send and the second `/back` in B10/B11 are deliberately unpaced. Two
+lower-confidence points were adopted. `requireNoExplicitNode` now returns "absent" only with
+positive proof (the LuckPerms listing header or its "no permissions set" line), and it matches the
+name case-insensitively. Remaining notes, not changed:
+- Forgetting the cooldown flags gives false FAILs, never false PASSes.
+- A `--stress`-only run that starts while bots are still on a cooldown from a previous run can
+  report refusals in the latency-only burst.
+- The rapid-fire row also times cooldown refusals (latency-only). Production code did not change in this
+phase. Phase 1's production review (§8) and its 9 mutation kills still apply, because no production
+file changed since `b3cc210`.
+
+### 11.7 Verification debt reconciliation
+
+| Debt | Findings | Previous | New evidence | Current | Remaining limitation | Blocks full verification | Next action |
+|---|---|---|---|---|---|---|---|
+| DEBT-01 Mineflayer functional suite | F-15, F-29, F-31, F-32 | Partial (stress ran on 26.1) | Suite adapted to real server timings (H-1/H-2); offline 12/12 | **Open**: suite not run live | Scenario assertions unexercised against these builds | Yes | §11.8 run on both servers |
+| DEBT-02 Paper runtime | F-05, F-06, F-08–F-11, F-13–F-15, F-18, F-20, F-24, F-30 | Partial | Paper 26.4-70-alpha startup clean (log); 26.1 stress (§10) | **Partial**: startup only on 26.4 | Teleport/back/reload/toggle wiring not run live; 1.21.x untested | Yes | §11.8 Paper run |
+| DEBT-03 Folia cross-region | F-04, F-05, F-06, F-12, F-24 | Open | Folia 26.3-31-stable startup clean (log; async update check); static audit clean (§11.4) | **Open** | No cross-region run, no region-separation proof | Yes | §11.8 Folia run with region evidence |
+| DEBT-04 LuckPerms | F-32 | Open | LuckPerms 5.5.95 confirmed on both; B5/B11 made non-destructive (H-3); static matrix (§11.3) | **Open** | Not run live | Yes | B5/B11 in §11.8 |
+| DEBT-05 Stress | F-20, F-32 | Partial (26.1) | Burst contamination fixed (H-4) | **Partial** | 26.4 and Folia stress not run; 5 bots only; `/back` latency unmeasured | Yes (target platforms) | `stress` in §11.8 |
+| DEBT-06a CI | F-35 | Open | CI succeeded on Actions at 3 pushes | **Closed** | — | No | — |
+| DEBT-06b Release workflow | F-36, F-38 | Open | Local dry run of the version and changelog steps | **Open** | Publication, `softprops` pin and `workflow_dispatch` path unexercised since Phase 1 | Yes (release only) | Runs naturally on the next authorized tag; do not tag just to test |
+
+Paper/Folia 1.21.x runtime coverage is also not established and stays a known gap. No server was
+provisioned.
+
+### 11.8 Consolidated runtime request (blocked until isolation)
+
+Prerequisites, all yours:
+1. **Isolate both servers.** Firewall ports 25595 and 25596 to your test machine's address only,
+   and confirm. Until then, remove `TestBot_Adminz` from the Paper `ops.json` or stop the server
+   when you are not testing.
+2. **Prove the deployed JAR.** Run `sha256sum plugins/YoTPA-1.6.2.jar` on each server and send me
+   the hashes. Or approve uploading the JAR built here (`a8c44a03…`) to both test servers.
+3. **Grant OP to `TestBot_Adminz` on Folia** (after isolation). The admin scenarios need it.
+
+Then, from `bot-test`, once per server (set host/port in your local `config.js`; never commit it):
+
+```powershell
+bun run test -- --request-timeout=60 --request-cooldown=30 --back-cooldown=30
+```
+
+Send: the full log, the exit status, and the server-side `logs/latest.log` lines containing
+`YoTPA`, `Exception`, `Thread` or `region` for the run window. On Folia, also send the admin's
+`/tps` output while two bots stand in distinct regions (for example spawn and 10,000 blocks out),
+as region-separation evidence. The suite takes far longer at these cooldowns. Expect about an hour
+per server.
+
+### 11.9 Release readiness gate (01I.4)
+
+| Gate | Result |
+|---|---|
+| Deterministic regression tests | ✅ 46/46 |
+| Offline harness tests | ✅ 12/12 |
+| Required live functional tests | ❌ not run (blocked) |
+| Paper runtime behaviour | ⚠️ startup only on 26.4; stress on 26.1 |
+| Required permission tests | ❌ not run |
+| Folia cross-region behaviour | ❌ not run |
+| Stress gates in the required environments | ⚠️ 26.1 only |
+| No unresolved critical production defect | ✅ none known |
+| Configuration and security invariants | ✅ unchanged and covered by tests |
+| Build and artifact | ✅ |
+| 42 findings accurately dispositioned | ✅ 16 FV / 19 FRU / 1 PF / 2 AL / 4 DEF |
+| Documentation matches verified behaviour | ✅ |
+| Verification debt documented | ✅ §11.7 |
+| User changes preserved | ✅ `bot-test/config.js` untouched |
+| No unauthorized Git or release operations | ✅ nothing staged, committed, pushed or tagged |
+
+**IMPLEMENTATION COMPLETE — VERIFICATION DEFERRED.** This is not release-ready.
+
+**Proposed next version:** **1.7.0**, a minor bump. Rationale: three intentional behaviour changes
+(exact-name targeting, countdown cancelled by other plugins' teleports, cooldown survives reconnect),
+plus a new message key and stricter config validation. No contract is removed. Not applied.
+
+### 11.10 Proposed release notes (draft for `RELEASE_NOTES_MODRINTH.md`, not applied)
+
+> **YoTPA 1.7.0: Stability release.** Fixes request expiry, duplicate or ghost teleports, `/back`
+> history races, all-or-nothing `/tpareload`, statistics/bStats toggles and message-formatting
+> injection (full list in CHANGELOG). **Behaviour changes:** `/tpa` needs the full player name; any
+> other teleport during the countdown cancels it; the request cooldown survives a reconnect.
+> **Compatibility:** built for Paper 1.21.x–26.x (Java 21+). Verified this release: build and
+> automated tests; startup on Paper 26.4-alpha and Folia 26.3; stress on Paper 26.1. *Complete the
+> runtime runs in §11.8 before publishing, and list only the platforms that passed.*

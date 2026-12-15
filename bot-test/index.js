@@ -21,6 +21,7 @@
  *   bun run index.js            → full suite
  *   bun run index.js --stress   → stress tests only
  *   add --request-timeout=<s>  → server's request-timeout, sets the expiry-flood wait (default 20 s)
+ *   add --request-cooldown=<s> --back-cooldown=<s> → server values; bots wait them out (default 5 / 10)
  *   bun run index.js --quick    → functional tests only (skip stress)
  *
  * Preconditions: admin bot is OP; recommended test config in config.js;
@@ -34,7 +35,7 @@ import {
   tpToPlayer, resetAllToSpawn, announce,
 } from "./admin.js";
 import { checkPluginVersion, buildVersion } from "./version-check.js";
-import { createRunner, exitCodeFor, printSummary, SkipError, expiryWaitMs } from "./runner.js";
+import { createRunner, exitCodeFor, printSummary, SkipError, expiryWaitMs, createCooldownLedger, cooldownArgs, explicitNodeState } from "./runner.js";
 import {
   stressRapidTpa,
   stressConcurrentRequests,
@@ -48,6 +49,23 @@ import {
 const ARGS = new Set(process.argv.slice(2));
 const STRESS_ONLY = ARGS.has("--stress");
 const QUICK       = ARGS.has("--quick");  // skip stress
+// --request-cooldown=<s> / --back-cooldown=<s>: the server's values (default: fast test config 5 / 10)
+const ledger = createCooldownLedger(cooldownArgs(process.argv.slice(2)));
+
+/** Record this bot's plugin cooldowns from the replies it receives. */
+function track(bot) {
+  bot.on("message", (msg) => ledger.observe(bot.username, msg.toString()));
+  return bot;
+}
+
+/** Wait out the bot's running request or /back cooldown before a step that needs a fresh allowance. */
+async function pace(bot, kind) {
+  const ms = ledger.waitMs(bot.username, kind);
+  if (ms > 0) {
+    console.log(`    (${bot.username} ${kind} cooldown — waiting ${Math.ceil(ms / 1000)}s)`);
+    await sleep(ms);
+  }
+}
 
 const { results, run } = createRunner({ pause: () => sleep(2000) });
 
@@ -111,6 +129,7 @@ async function separate(admin, mover, anchor) {
 
 /** Full accept flow; asserts the success message and that the teleporter landed next to the destination. */
 async function acceptAndVerify(requester, target, teleporter, destination, here = false) {
+  await pace(requester, "request");
   await expectMessage(target, here ? "requested you to teleport" : "requested to teleport",
     () => requester.chat(`/${here ? "tpahere" : "tpa"} ${target.username}`));
   const success = waitForMessage(teleporter, "teleported to", 15000);
@@ -132,11 +151,21 @@ async function requireLuckPerms(admin) {
   }
 }
 
+/** Refuse to touch a node the account already has explicitly: the cleanup `unset` would destroy it. */
+async function requireNoExplicitNode(admin, name, node) {
+  const lines = await collectMessages(admin, async () => admin.chat(`/lp user ${name} permission info`), 2000);
+  // a reply about this user must have arrived, or "absent" would be a guess
+  const state = lines.some((l) => l.toLowerCase().includes(name.toLowerCase())) ? explicitNodeState(lines, node) : "unknown";
+  if (state !== "absent") {
+    throw new SkipError(`${name}: ${state === "present" ? "already has an explicit" : "could not confirm no"} ${node} assignment — not overwriting it`);
+  }
+}
+
 /** Reconnect a bot: YoTPA clears /back history and pending requests on quit. */
 async function reconnect(bots, i) {
   bots[i].quit();
   await sleep(5000); // Paper connection throttle
-  bots[i] = await createBot(BOT_NAMES[i]);
+  bots[i] = track(await createBot(BOT_NAMES[i]));
   await sleep(DELAY.afterSpawn);
 }
 
@@ -154,6 +183,7 @@ async function scenarioTpaAccept(bots, admin) {
 async function scenarioTpaDeny(bots) {
   const [sender, target] = [bots[0], bots[2]];
   const before = pos(sender);
+  await pace(sender, "request");
   await expectMessage(target, "requested to teleport", () => sender.chat(`/tpa ${target.username}`));
   const told = waitForMessage(sender, "denied your teleport request");
   await expectMessage(target, "you denied", () => target.chat("/tpadeny"));
@@ -165,6 +195,7 @@ async function scenarioTpaDeny(bots) {
 // 3. /tpa → timeout (request-timeout: 15 recommended); afterwards accept finds nothing
 async function scenarioTpaTimeout(bots) {
   const [sender, target] = [bots[0], bots[3]];
+  await pace(sender, "request");
   const receiverExpired = waitForMessage(target, "has expired", 70000);
   await expectMessage(sender, "has expired", () => sender.chat(`/tpa ${target.username}`), 70000);
   await receiverExpired;
@@ -184,6 +215,7 @@ async function scenarioTpaInvalidPlayer(bots) {
 // 6. Cooldown — second request inside request-cooldown is rejected with a nonzero wait
 async function scenarioCooldown(bots) {
   const [sender, target] = [bots[0], bots[1]];
+  await pace(sender, "request");
   await expectMessage(target, "requested to teleport", () => sender.chat(`/tpa ${target.username}`));
   await expectMessage(target, "you denied", () => target.chat("/tpadeny"));
   const line = await expectMessage(sender, "before sending another request", () => sender.chat(`/tpa ${target.username}`));
@@ -203,6 +235,7 @@ async function scenarioTpahereAccept(bots, admin) {
 async function scenarioTpahereDeny(bots) {
   const [host, guest] = [bots[2], bots[4]];
   const before = pos(guest);
+  await pace(host, "request");
   await expectMessage(guest, "requested you to teleport", () => host.chat(`/tpahere ${guest.username}`));
   const told = waitForMessage(host, "denied your teleport request");
   guest.chat("/tpadeny");
@@ -214,6 +247,7 @@ async function scenarioTpahereDeny(bots) {
 // 9. /tpahere → timeout
 async function scenarioTpahereTimeout(bots) {
   const [host, guest] = [bots[3], bots[4]];
+  await pace(host, "request");
   const receiverExpired = waitForMessage(guest, "has expired", 70000);
   await expectMessage(host, "has expired", () => host.chat(`/tpahere ${guest.username}`), 70000);
   await receiverExpired;
@@ -233,6 +267,7 @@ async function scenarioTpahereInvalidPlayer(bots) {
 async function scenarioMovementCancel(bots, admin) {
   const [sender, target] = [bots[0], bots[1]];
   await separate(admin, sender, target);
+  await pace(sender, "request");
   await expectMessage(target, "requested to teleport", () => sender.chat(`/tpa ${target.username}`));
   const cancelled = waitForMessage(sender, "cancelled due to movement", 12000);
   target.chat("/tpaccept");
@@ -334,6 +369,7 @@ async function tpaThenBack(admin, requester, target, teleporter, destination, he
   const origin = pos(teleporter);
   const originDim = dim(teleporter);
   await acceptAndVerify(requester, target, teleporter, destination, here);
+  await pace(teleporter, "back");
   await expectMessage(teleporter, "teleporting back", () => teleporter.chat("/back"), 8000);
   await sleep(2000);
   assert(dim(teleporter) === originDim, `/back left player in ${dim(teleporter)}, expected ${originDim}`);
@@ -362,11 +398,13 @@ async function scenarioBackSingleUse(bots, admin) {
   const [sender, target] = [bots[0], bots[1]];
   await separate(admin, sender, target);
   await tpaThenBack(admin, sender, target, sender, target);
+  // Wait out the back cooldown first: /back checks the cooldown before the saved location, so a
+  // "wait" reply would pass even if the location had never been consumed
+  await pace(sender, "back");
   const before = pos(sender);
-  // "wait" (back-cooldown > 0) or "previous location" (cooldown off/bypassed) — never a teleport
   const lines = await collectMessages(sender, async () => sender.chat("/back"), 3000);
   const text = lines.join(" ").toLowerCase();
-  assert(text.includes("wait") || text.includes("previous location"), `unexpected second /back reply: "${text}"`);
+  assert(text.includes("previous location"), `second /back should find no location, got "${text}"`);
   assert(dist(before, pos(sender)) < 1, "second /back teleported the player — location was NOT consumed");
   await resetAllToSpawn(admin, [sender, target]);
 }
@@ -381,6 +419,7 @@ async function scenarioBackNoLocation(bots) {
 async function scenarioBackNoPermission(bots, admin) {
   await requireLuckPerms(admin);
   const bot = bots[4];
+  await requireNoExplicitNode(admin, bot.username, "yotpa.back");
   admin.chat(`/lp user ${bot.username} permission set yotpa.back false`);
   await sleep(1000);
   try {
@@ -414,6 +453,7 @@ function waitForDeath(bot, timeoutMs = 8000) {
 
 async function backToDeathSpot(bot, deathSpot, deathDim) {
   await sleep(3000); // respawn + death-saved notice
+  await pace(bot, "back");
   await expectMessage(bot, "teleporting back", () => bot.chat("/back"), 8000);
   await sleep(2000);
   assert(dim(bot) === deathDim, `/back after death went to ${dim(bot)}, expected ${deathDim}`);
@@ -463,9 +503,12 @@ async function scenarioBackCooldown(bots, admin) {
   const [sender, target] = [bots[0], bots[1]];
   await separate(admin, sender, target);
   await tpaThenBack(admin, sender, target, sender, target);
-  // Re-establish a location so only the cooldown (not "no location") can block the next /back
-  await separate(admin, sender, target);
-  await acceptAndVerify(sender, target, sender, target);
+  // Re-establish a location so only the cooldown (not "no location") can block the next /back.
+  // A death, not a new TPA: waiting out request-cooldown could outlast back-cooldown.
+  const died = waitForDeath(sender);
+  admin.chat(`/kill ${sender.username}`);
+  await died;
+  await sleep(3000); // respawn + death-saved notice
   const before = pos(sender);
   await expectMessage(sender, "before using /back again", () => sender.chat("/back"));
   assert(dist(before, pos(sender)) < 1, "/back teleported despite active cooldown");
@@ -476,6 +519,7 @@ async function scenarioBackCooldown(bots, admin) {
 async function scenarioBackCooldownBypass(bots, admin) {
   await requireLuckPerms(admin);
   const [sender, target] = [bots[2], bots[3]];
+  await requireNoExplicitNode(admin, sender.username, "yotpa.bypass.back-cooldown");
   admin.chat(`/lp user ${sender.username} permission set yotpa.bypass.back-cooldown true`);
   await sleep(1000);
   try {
@@ -502,6 +546,7 @@ async function scenarioBackConcurrent(bots, admin) {
     origins.push(pos(b));
     await acceptAndVerify(b, target, b, target);
   }
+  for (const b of movers) await pace(b, "back");
   const replies = movers.map((b) => waitForMessage(b, "teleporting back", 8000));
   movers.forEach((b) => b.chat("/back"));
   await Promise.all(replies);
@@ -519,6 +564,7 @@ async function scenarioBackConcurrent(bots, admin) {
 async function scenarioDestinationOffline(bots, admin) {
   const [sender, target] = [bots[0], bots[4]];
   await separate(admin, sender, target);
+  await pace(sender, "request");
   await expectMessage(target, "requested to teleport", () => sender.chat(`/tpa ${target.username}`));
   const before = pos(sender);
   const offlineMsg = waitForMessage(sender, "went offline", 12000);
@@ -531,7 +577,7 @@ async function scenarioDestinationOffline(bots, admin) {
   assert(moved < 1, `sender moved ${moved.toFixed(2)} blocks despite destination going offline`);
 
   await sleep(5000);        // respect Paper's connection throttle before rejoin
-  bots[4] = await createBot(BOT_NAMES[4]);
+  bots[4] = track(await createBot(BOT_NAMES[4]));
   await sleep(DELAY.afterSpawn);
   await resetAllToSpawn(admin, [sender]);
 }
@@ -539,6 +585,7 @@ async function scenarioDestinationOffline(bots, admin) {
 // R2. Requester quits before the target accepts → /tpaccept must not teleport anyone
 async function scenarioRequesterQuit(bots) {
   const [sender, target] = [bots[4], bots[1]];
+  await pace(sender, "request");
   await expectMessage(target, "requested to teleport", () => sender.chat(`/tpa ${target.username}`));
   sender.quit();
   await sleep(2500);        // quit-cleanup runs
@@ -551,7 +598,7 @@ async function scenarioRequesterQuit(bots) {
   assert(dist(before, pos(target)) < 1, "target moved after accepting a request from a player who quit");
 
   await sleep(5000);
-  bots[4] = await createBot(BOT_NAMES[4]);
+  bots[4] = track(await createBot(BOT_NAMES[4]));
   await sleep(DELAY.afterSpawn);
 }
 
@@ -559,6 +606,7 @@ async function scenarioRequesterQuit(bots) {
 async function scenarioAcceptWhileMoving(bots, admin) {
   const [sender, target] = [bots[0], bots[1]];
   await separate(admin, sender, target);
+  await pace(sender, "request");
   await expectMessage(target, "requested to teleport", () => sender.chat(`/tpa ${target.username}`));
   const cancelled = waitForMessage(sender, "cancelled due to movement", 12000);
   sender.setControlState("forward", true);   // moving BEFORE the accept lands
@@ -592,6 +640,7 @@ async function scenarioInfoRamSanity(bots, admin) {
 async function scenarioSimultaneous(bots, admin) {
   const pairs = [[bots[0], bots[1]], [bots[2], bots[3]]];
   for (const [s, t] of pairs) await separate(admin, s, t);
+  for (const [s] of pairs) await pace(s, "request");
   const asked = pairs.map(([s, t]) => waitForMessage(t, "requested to teleport"));
   pairs.forEach(([s, t]) => s.chat(`/tpa ${t.username}`));
   await Promise.all(asked);
@@ -618,7 +667,7 @@ async function main() {
   try {
     admin = await createBot(ADMIN.username);
     await sleep(5000); // throttle gap before next login
-    bots = await createBots(BOT_NAMES);
+    bots = (await createBots(BOT_NAMES)).map(track);
     await sleep(DELAY.afterSpawn);
 
     if (!STRESS_ONLY) {
@@ -680,6 +729,7 @@ async function main() {
       console.log("╚══════════════════════════════════════════════════════╝");
       stressResults.push(await stressRapidTpa(bots, 8));
       await sleep(3000);
+      for (const b of bots) await pace(b, "request"); // rapid-fire leaves bots[0] on cooldown
       stressResults.push(await stressConcurrentRequests(bots));
       await sleep(3000);
       stressResults.push(await stressCooldownEnforcement(bots));

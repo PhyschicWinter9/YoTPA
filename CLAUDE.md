@@ -212,11 +212,13 @@ Rules that hold everywhere in this codebase:
 |---|---|---|
 | Paper 1.21.x | **Tested** | bot suite runs (April 2026 era, v1.6.0); `runServer` targets 1.21 |
 | Purpur 1.21.x | Assumed | claimed in release notes as tested historically; re-verify per release |
-| Paper 26.1.x | Assumed | July 2026 research: scheduler/PDC/Sound/`teleportAsync` APIs unchanged from 1.21.x (medium confidence — formal release notes were sparse) |
+| Paper 26.1.x | **Stress verified** | 2026-12-15: live `bun run stress` passed both gates (5 bots, default config) — stress only, no functional-suite pass. Earlier: July 2026 research: scheduler/PDC/Sound/`teleportAsync` APIs unchanged from 1.21.x (medium confidence — formal release notes were sparse) |
 | Paper 26.2.x | Assumed | same research basis; **no runtime pass recorded yet** |
+| Paper 26.4 (build 70-alpha) | **Startup verified** | 2026-12-15: designated test server, Java 25, YoTPA 1.6.2 enables clean (log). Functional/permission/stress runs blocked until the server is network-isolated — see `doc/YoTPA-Phase-1-Report.md` §11 |
 | Paper 26.3.x | **Partially tested** | September 2026: MC 26.3 ("Wilderness Bound") shipped 2026-09-15/16; Paper only has **experimental/alpha** builds so far (no stable numbered build, no papermc.io news post yet). API-surface grep found nothing this plugin touches affected by known 26.x changes (incl. the 26.2 Adventure-5 BookMeta/ClickEvent/HoverEvent removals); compiles clean, zero code changes, against the same 1.21.11 floor. **Boots-clean runtime pass done** 2026-09-17 — real Paper 26.3-8-alpha jar on JDK 25, plugin enables cleanly (performance-mode detection, messages, bStats, update check all fire with no errors/exceptions). **Not yet done:** a player-driven `/tpa` → accept → countdown → teleport → `/back` cycle and a bot-suite run — do those before calling this row "Tested" |
 | Folia 1.21.x | **Partially tested** | code paths designed for Folia and compile; the v1.6.1 countdown-start fix has **not** had a live Folia pass — do one before claiming "tested" |
-| Folia 26.x | N/A yet | Folia's newest public build was still 26.1.2 as of September 2026, with 26.2.x support in progress on a branch; a 26.3 support request ([Folia#507](https://github.com/PaperMC/Folia/issues/507)) was opened 2026-09-16 with no timeline. No Folia 26.2 or 26.3 build exists to test |
+| Folia 26.3 (build 31-stable) | **Startup verified** | 2026-12-15: designated test server, Java 25, YoTPA 1.6.2 enables clean (update check on the Folia async scheduler). **No cross-region run** — do not call Folia verified until one passes (report §11.8) |
+| Folia 26.1 / 26.2 | Assumed | No runtime pass recorded |
 | Spigot (non-Paper) | **Not supported** | uses Paper-only API (`teleportAsync`, entity schedulers, `pluginMeta`, `hasChangedPosition`) |
 
 Java: servers run 21+ (1.21.x) or 25 (26.x); the JAR is Java 21 bytecode and runs on both.
@@ -276,7 +278,8 @@ Reloadable live via `/tpareload`. A parse failure logs a warning and shows the r
 | — bypasses | `yotpa.bypass.cooldown`, `yotpa.bypass.back-cooldown`, `yotpa.bypass.timeout` (op) |
 | `yotpa.*` | parent of all of the above (op) |
 
-Commands gate via plugin.yml `permission:` *and* re-check in the handler (defense in depth).
+Commands gate via plugin.yml `permission:` (Bukkit checks it before the executor). `/back`, `/tpareload`,
+`/tpastats` and `/tpainfo` also re-check in the handler; the four `yotpa.use` commands rely on plugin.yml alone.
 
 ---
 
@@ -443,10 +446,13 @@ bot-test/version-check.js  Asserts GitHub latest release vs config.js currentVer
 
 Run: start a test server (`online-mode=false`, plugin installed, ideally the fast test config
 documented in `config.js`: timeout 15 / cooldown 5 / delay 5 / back-cooldown 10), then
-`bun run index.js` (`--quick` skips stress, `--stress` runs only stress). Core scenarios
+`bun run index.js` (`--quick` skips stress, `--stress` runs only stress). On a server with other
+timings pass its values: `--request-timeout=<s> --request-cooldown=<s> --back-cooldown=<s>` — bots
+then wait out the real cooldowns (tracked from the plugin's own replies). Core scenarios
 **hard-assert on the plugin's default chat messages** — customized `messages.yml` on the test
 server will cause false failures. The suite needs LuckPerms (`/lp`) for the two permission
-scenarios; they fail gracefully without it.
+scenarios; they SKIP without it, and also SKIP when the test account already has an explicit
+assignment of the node they change (their cleanup `unset` would destroy it).
 
 Not covered: Folia-specific regionization (needs a real Folia server with players in distinct
 regions), update-notification flow, `/tpareload` validation-failure paths, non-English messages.

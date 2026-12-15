@@ -62,6 +62,7 @@ export const MSG = {
   ACCEPTED: "you accepted",
   NO_PENDING: "no pending",
   EXPIRED: "has expired",
+  BACK_OK: "teleporting back to your previous location",
 };
 
 /** Seconds left in a request-cooldown refusal, or null if `text` is not one. */
@@ -79,4 +80,58 @@ export function expiryWaitMs(argv) {
   const arg = argv.find((a) => a.startsWith("--request-timeout="));
   const seconds = arg ? Number(arg.split("=")[1]) : NaN;
   return Number.isInteger(seconds) && seconds > 0 ? (seconds + 2) * 1000 : 20000;
+}
+
+/** Server cooldowns in seconds from `--request-cooldown=<s>` / `--back-cooldown=<s>`; defaults = fast test config. */
+export function cooldownArgs(argv) {
+  const read = (flag, fallback) => {
+    const arg = argv.find((a) => a.startsWith(`--${flag}=`));
+    const n = arg ? Number(arg.split("=")[1]) : NaN;
+    return Number.isInteger(n) && n >= 0 ? n : fallback;
+  };
+  return { request: read("request-cooldown", 5), back: read("back-cooldown", 10) };
+}
+
+/**
+ * Tracks when each bot's plugin cooldowns started, from the replies the bot receives:
+ * a request cooldown starts on "Teleport request sent to", a /back cooldown on the
+ * /back success reply. waitMs() = time left plus a 1 s margin.
+ */
+export function createCooldownLedger(cooldowns, now = Date.now) {
+  const started = new Map();
+  return {
+    observe(name, text) {
+      const t = text.toLowerCase();
+      if (t.includes(MSG.SENT)) started.set(`${name}:request`, now());
+      else if (t.includes(MSG.BACK_OK)) started.set(`${name}:back`, now());
+    },
+    waitMs(name, kind) {
+      const at = started.get(`${name}:${kind}`);
+      return at === undefined ? 0 : Math.max(0, at + (cooldowns[kind] + 1) * 1000 - now());
+    },
+  };
+}
+
+/**
+ * Whether `/lp user <name> permission info` output shows an explicit assignment of `node`.
+ * "unknown" when there was no reply. shortcut: reads only the first info page, fine for test accounts.
+ */
+export function explicitNodeState(lines, node) {
+  if (lines.length === 0) return "unknown";
+  const escaped = node.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`(^|[\\s>])${escaped}(?![\\w.-])`, "i");
+  if (lines.some((l) => re.test(l))) return "present";
+  // "absent" needs positive proof: the listing header, or LuckPerms' "no permissions set" line
+  const listed = lines.some((l) => /permissions:|does not have any permissions/i.test(l));
+  return listed ? "absent" : "unknown";
+}
+
+/**
+ * Admin placement near `pos`: /spreadplayers picks a standable surface block (never lava, water
+ * or fire) within 16 blocks, where a fixed-Y /tp can land inside terrain or fluids on a new world.
+ * In the Nether, `under 110` keeps the spot below the bedrock roof.
+ */
+export function safePlaceCommand(playerName, pos) {
+  const under = pos.dim.endsWith("the_nether") ? " under 110" : "";
+  return `/execute in ${pos.dim} run spreadplayers ${pos.x} ${pos.z} 0 16${under} false ${playerName}`;
 }

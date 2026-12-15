@@ -17,6 +17,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Request cooldown survives a reconnect** — leaving and rejoining no longer resets the `/tpa`
   cooldown (closes a relog bypass). The `/back` cooldown and `/back` location are still cleared on quit.
 
+### Fixed
+- **Expired requests can no longer be accepted**, and an expiry sweep can no longer remove a newer
+  request that replaced the old one.
+- **Teleports finish exactly once**: a countdown, a late Folia teleport callback, death or quit can
+  no longer complete, duplicate or overwrite another operation; `/back` saves the origin only after a
+  successful teleport, and overlapping `/back` attempts are refused.
+- **Death during a countdown cancels it**; titles are cleared on every outcome.
+- **`/tpareload` is all-or-nothing**: config and messages are validated before anything goes live;
+  invalid startup values fall back to defaults with a clear log line instead of being silently coerced.
+- **`features.statistics` and `features.bstats` are honoured** (bStats only starts when enabled).
+- **Player names can't inject MiniMessage** formatting or click/hover actions into messages.
+- **Cooldowns show at least 1 second** while active, and all timing uses a monotonic clock.
+- **Update checker**: pre-release tags compare correctly (SemVer) and it stops cleanly on disable.
+- **Daily stats reset at the calendar day**, and the expiry/cleanup intervals use the right units.
+- **`$` is allowed in `messages.yml`**; `/tpainfo` reports heap figures accurately.
+
 ---
 
 ## [1.6.2] - 2026-09-17

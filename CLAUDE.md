@@ -34,12 +34,13 @@ i18n, an adaptive performance system, bStats analytics, and a GitHub-release upd
 on JDK ≤ 21 and let the toolchain compile with 25:
 
 ```bash
-JAVA_HOME="/c/Program Files/Eclipse Adoptium/jdk-21.0.7.6-hotspot" ./gradlew build
+JAVA_HOME="<path to a JDK 21 install>" ./gradlew build   # process-local; do not change the global JAVA_HOME
 # Output: build/libs/YoTPA-<version>.jar  (shadowJar, classifier "" — this is the release artifact)
 ```
 
-`processResources` template-expands `${version}` into `plugin.yml` and `messages.yml`
-(Groovy `expand`). Consequence: **any literal `$` in those two files breaks the build.**
+`processResources` template-expands `${version}` into `plugin.yml` only (Groovy `expand`).
+Consequence: **any other literal `$` in `plugin.yml` breaks the build.** `messages.yml` is copied
+verbatim (since Phase 1), so `$` is fine in message text.
 `plugin.yml` must keep `version: ${version}` — never hardcode a version there.
 
 ---
@@ -50,65 +51,85 @@ All plugin code lives in `src/main/kotlin/com/relaxlikes/yoTPA/` (package `com.r
 the bStats relocation uses lowercase `yotpa` — both spellings are intentional).
 
 ```
-YoTPA.kt              Main plugin class. Owns ALL state, all command handling, the teleport
-                      lifecycle, performance-mode selection, config load/validation, sounds.
-MessageManager.kt     Loads messages.yml, merges bundled defaults, MiniMessage parsing,
-                      placeholder substitution, one convenience method per message key.
-PlayerMoveListener.kt Event listeners: move (countdown cancel), quit (cleanup), death/respawn
-                      (/back death location), teleport (countdown cancel on external teleports).
-UpdateChecker.kt      Async GitHub Releases poll (startup + daily), console banner, OP
-                      notifications (join + mid-session), version comparison.
-bStatsTPA.kt          class BStatsTPA — bStats charts + in-memory all-time/daily counters
-                      backing /tpastats. Daily counters reset at local midnight.
+YoTPA.kt              Main plugin class: lifecycle, command handling, teleport/back orchestration,
+                      performance-mode selection, config publish, sounds. Owns the state below.
+Requests.kt           Bukkit-free request core: TpaRequest (identity class), RequestBook
+                      (take → None/Live/Expired, exact-instance expire), cooldownRemainingSeconds.
+Teleports.kt          TeleportOp (COUNTDOWN → TELEPORTING, single dispatch), TeleportOps (current-op
+                      ownership, identity-exact end/complete), BackHistory (single-use, in-flight guard).
+Settings.kt           PerformanceMode (+ heap-threshold AUTO selection), immutable PerformanceSettings.
+Config.kt             PluginConfig snapshot, parseConfig() (types + bounds, shared by startup and
+                      reload), ReloadGate (stage → validate → publish, no concurrent reloads).
+Stats.kt              TpaStats (since-start + calendar-day counters), isNewerVersion (SemVer).
+MessageManager.kt     Loads messages.yml as an immutable snapshot (stage/publish), merges bundled
+                      defaults, renderMessage() (escaped single-pass placeholders), one method per key.
+PlayerMoveListener.kt Event listeners: move/world change (countdown cancel), quit (invalidate +
+                      cleanup), death (invalidate + /back death spot), respawn, external teleports.
+UpdateChecker.kt      Async GitHub Releases poll (startup + daily), console banner, OP notifications
+                      (join + mid-session) re-checked at delivery; stopped flag after disable.
+bStatsTPA.kt          class BStatsTPA — bStats charts (only if features.bstats at enable) + the
+                      TpaStats instance backing /tpastats (counted only while features.statistics).
 ```
 
-### State (all in YoTPA.kt, all `ConcurrentHashMap`, sized per performance tier)
+The `Requests.kt`/`Teleports.kt`/`Settings.kt`/`Config.kt`/`Stats.kt` logic is covered by JUnit tests
+in `src/test/kotlin` (run by `./gradlew build`).
 
-| Map | Key → Value | Written by | Cleaned by |
+### State (all in YoTPA.kt, all `ConcurrentHashMap`-backed, sized per performance tier)
+
+| Holder | Key → Value | Written by | Cleaned by |
 |---|---|---|---|
-| `tpaRequests` | target UUID → `TpaRequest` | /tpa, /tpahere | accept/deny (remove), expiry sweep, quit cleanup |
-| `teleportData` | teleporter UUID → `TeleportData` | countdown start | `cancelTeleport()` (completion, movement, quit, external teleport) |
-| `teleportTasks` | teleporter UUID → Folia `ScheduledTask` | Folia countdown start only | `cancelTeleport()` (Folia only) |
-| `countdownOrigins` | teleporter UUID → origin `Location` | countdown start | `cancelTeleport()` |
-| `lastLocations` | UUID → `/back` destination | successful teleport, death | `/back` use (single-use), quit |
-| `cooldowns` / `backCooldowns` | UUID → epoch ms | request sent / back used | periodic `cleanupCaches()`, quit |
+| `requests: RequestBook` | target UUID → `TpaRequest` | /tpa, /tpahere | accept/deny (`take`), expiry sweep (`expire`, exact instance only), quit |
+| `ops: TeleportOps` | teleporter UUID → `TeleportOp` (origin, destination, phase) | countdown start | `end`/`complete` (exact op), movement/external-teleport cancel (COUNTDOWN only), death/quit `invalidate` |
+| `history: BackHistory` | UUID → `/back` destination (+ in-flight set) | successful TPA (current op only), death | `/back` success (single use), unloaded world, quit |
+| `cooldowns` / `backCooldowns` | UUID → `System.nanoTime()` | request sent / back succeeded | periodic `cleanupCaches()`; `backCooldowns` also on quit (request cooldown survives reconnect) |
 | `playerNameCache` | UUID → name | `getPlayerName()` (only on successful lookup) | quit |
 
-`TpaRequest` and `TeleportData` hold **UUIDs, never `Player` references** (see Design decisions).
-`TeleportData.lastShownSecond` is `@Volatile` because Folia countdown ticks can hop region threads.
+`TpaRequest` and `TeleportOp` hold **UUIDs, never `Player` references** (see Design decisions) and
+are identity classes on purpose: every terminal outcome is an atomic `remove(key, exactInstance)`,
+so a stale task or late callback can never finish a newer request/operation.
+`TeleportOp.lastShownSecond` is `@Volatile` because Folia countdown ticks can hop region threads.
 
 ### Control flow
 
 - **Commands** — `plugin.yml` declares them; `registerCommands()` sets `this` as executor for all
   eight; `onCommand` dispatches by name to `handleXxx()`. Console is rejected (players only).
-- **Request** — `handleTpaCommand`/`handleTpaHereCommand` → `validateTeleportRequest` (self-check,
-  cooldown with TOCTOU guard) → `storeRequest` (captures `yotpa.bypass.timeout` *at creation time*
+- **Request** — `handleTpaCommand`/`handleTpaHereCommand` → `validateTeleportRequest` (exact-name
+  lookup, self-check, cooldown) → `storeRequest` (captures `yotpa.bypass.timeout` *at creation time*
   so the expiry sweep never needs a Bukkit permission call off-thread) → messages + request sound.
   A new request to the same target **silently overwrites** the previous pending one.
-- **Accept** — `handleTpAcceptCommand` removes the request, resolves who teleports
-  (`isHereRequest` flips teleporter/destination), then `startTeleportCountdown(teleporter, dest)`.
+- **Accept/deny** — `requests.take(target)`: `Live` → proceed, `Expired` → the expired outcome
+  (a request is valid through exactly `request-timeout` seconds), `None` → "no pending request".
+  Accept resolves who teleports (`isHereRequest` flips it), then `startTeleportCountdown`.
 - **Countdown** — `startTeleportCountdown`:
   - **Folia**: dispatches the whole setup to `teleporter.scheduler` (the teleporter may be owned
     by a *different region* than the command sender — location read, title, task registration must
     happen on its thread; this also serialises with its move events, closing the start/cancel race).
     Then a per-entity `runAtFixedRate` task ticks the countdown, with a **stale-task guard**:
-    if `teleportData[uuid] !== data` the task cancels itself instead of advancing.
+    if the op is no longer current or no longer in COUNTDOWN, the task cancels itself. A `null`
+    registration or the retired callback ends the op.
   - **Paper**: no per-player task. One **batch task** (`startPaperBatchTask`, period =
-    `settings.countdownInterval`, 20 ticks on most tiers / 5 on HIGH_PERFORMANCE) iterates
-    `teleportData` and calls `processCountdown` for every active entry. O(1) scheduler overhead
+    `settings.countdownTicks`, 20 ticks on most tiers / 5 on HIGH_PERFORMANCE) iterates
+    `ops` and calls `processCountdown` for every COUNTDOWN entry. O(1) scheduler overhead
     regardless of player count; teleports may land up to one period late — by design.
-  - `processCountdown` re-resolves the destination by UUID each tick (offline → cancel + message),
-    is wall-clock based (`startTime` + `duration`), and only re-sends the countdown message/sound
-    when the displayed second changes.
-- **Completion** — `performTeleport`: saves teleporter's location into `lastLocations`, then
-  - Paper: synchronous `teleport()`; success message/sounds only if it returned true.
+  - `ops.start` refuses to replace an op that is already TELEPORTING.
+  - `processCountdown` re-resolves the destination by UUID each tick (offline → end + message),
+    is monotonic-clock based (`System.nanoTime()`), and only re-sends the countdown message/sound
+    when the displayed second changes. At zero, `ops.beginTeleport` claims the single dispatch.
+- **Completion** — `performTeleport`:
+  - Paper: synchronous `teleport(destination)` (destination is online, so its chunk is loaded).
   - Folia: hop to the **destination's** scheduler to snapshot its location, `teleportAsync`,
-    then hop to each player's scheduler for message/sound.
-- **Cancellation** — `cancelTeleport(uuid)` removes task (Folia), `teleportData`, `countdownOrigins`.
-  Triggers: movement past threshold, quit, external (non-PLUGIN, non-END_GATEWAY) teleport,
-  destination offline, or a new countdown replacing the old one.
+    then hop back to the teleporter's scheduler.
+  - Both finish in `finishTeleport` → `ops.complete`: `SUCCEEDED` publishes the countdown origin to
+    `/back` history and sends success feedback; `FAILED` sends the general-cancel message;
+    `STALE` (quit/death/replaced meanwhile) does nothing. Titles are cleared on every terminal outcome.
+- **Cancellation** — movement past threshold or a world change, external (non-END_GATEWAY)
+  teleport during a COUNTDOWN, destination offline, death and quit (`invalidate`, which also makes
+  any in-flight completion stale).
+- **/back** — `history.peek` → unloaded-world guard → refuse while a TPA is TELEPORTING or another
+  `/back` is in flight → `teleportAsync` on both platforms → `history.complete` consumes exactly the
+  used record on success only; cooldown is set on success only.
 - **Expiry** — `checkExpiredRequests` runs on the executor (or global-region/Bukkit scheduler in
-  ULTRA_LIGHT), collects expired targets **without any Bukkit API calls**, then dispatches
+  ULTRA_LIGHT), collects expired requests **without any Bukkit API calls**, then dispatches
   `processExpiredRequests` to the main thread (Paper) / global region (Folia) for messaging.
 - **PlayerMoveListener** — fires on every position change (`hasChangedPosition()` early exit for
   head rotation); O(1) map lookup for the countdown origin; cancels when any axis moves beyond
@@ -216,15 +237,15 @@ Java: servers run 21+ (1.21.x) or 25 (26.x); the JAR is Java 21 bytecode and run
 | `request-cooldown` | 30 | seconds between requests per player | ✅ immediately |
 | `teleport-delay` | 5 | countdown seconds (validation floor: ≥ 1) | ✅ for new countdowns |
 | `back-cooldown` | 30 | `/back` cooldown seconds; 0 disables | ✅ immediately |
-| `performance.mode` | AUTO | AUTO / ULTRA_LIGHT / LIGHT / BALANCED / HIGH_PERFORMANCE | ⚠️ partially — thresholds/caches re-resolve, but the executor pool, map sizing, and already-scheduled task periods are built at enable; a mode change prints "restart recommended". Treat mode changes as restart-required. |
+| `performance.mode` | AUTO | AUTO / ULTRA_LIGHT / LIGHT / BALANCED / HIGH_PERFORMANCE | ❌ restart required — the running mode and all its settings are fixed at enable; a different requested mode is only reported ("restart recommended"), never half-applied |
 | `sounds.countdown` | `block.note_block.pling` | countdown tick sound | ✅ (re-resolved from registry) |
 | `sounds.success` | `entity.enderman.teleport` | teleport success | ✅ |
 | `sounds.cancel` | `entity.villager.no` | deny/cancel | ✅ |
 | `sounds.request` | `entity.experience_orb.pickup` | request received | ✅ |
 | `features.titles` | true | countdown title/subtitle | ✅ |
 | `features.sounds` | true | master sound toggle (also gates update-notify sound) | ✅ |
-| `features.statistics` | true | **currently a no-op** — validated but never checked by `/tpastats` or the counters | — |
-| `features.bstats` | true | **currently a no-op** — bStats initializes unconditionally | — |
+| `features.statistics` | true | local `/tpastats` counters + request charts; off → no counting, `/tpastats` says disabled | ✅ counting and `/tpastats` immediately; bStats request charts are registered at enable only |
+| `features.bstats` | true | bStats `Metrics` constructed only when true (global bStats opt-out also honoured) | ❌ restart required |
 
 Sound values accept dotted (`block.note_block.pling`) or enum-ish (`BLOCK_NOTE_BLOCK_PLING`)
 forms; both are lowercased/normalised. Unknown sounds warn at validation and fall back to defaults.
@@ -267,30 +288,33 @@ Commands gate via plugin.yml `permission:` *and* re-check in the handler (defens
 - `PerformanceMode.AUTO` branch in `getPerformanceSettings()` is dead code — intentional safety net.
 - `cleanupCaches()` doesn't touch `playerNameCache` — deliberate; scanning would need
   `Bukkit.getPlayer` off-thread. The cache is cleaned per-player on quit instead.
-- `/home`-style teleports from other plugins cancel an active countdown; YoTPA's own teleports
-  don't — the teleport listener ignores `PLUGIN` and `END_GATEWAY` causes only.
-- The update checker treats `1.6.1-beta` as equal to `1.6.1` (numeric segment comparison;
-  suffixes parse to 0). Don't publish suffixed tags expecting notification precision.
+- Any teleport during a COUNTDOWN (other plugins' `PLUGIN` teleports, `/home`, portals, YoTPA's own
+  `/back`) silently cancels it; only `END_GATEWAY` is ignored. YoTPA's TPA teleport is not
+  affected — its op is already TELEPORTING, which `cancelCountdown` never touches.
+- The update checker uses SemVer precedence (`isNewerVersion`): `1.7.0-beta` < `1.7.0`, build
+  metadata ignored, malformed tags are never "newer".
+- `/tpastats` "Since Restart" (legacy key `all-time`) and the bStats `success_rate` chart are
+  session-lifetime and measure request *acceptance* (accepted/sent), not teleport success —
+  chart IDs are kept for continuity.
 
 **Things that look fine but aren't**
 - Building with default JDK 25 → Gradle dies with `What went wrong: 25.0.2`. Use JDK ≤ 21 for
   Gradle (see §1). CI uses JDK 21 explicitly.
-- A literal `$` anywhere in `plugin.yml` or `messages.yml` breaks the build (`processResources`
-  Groovy expansion). This includes user-suggested message strings.
+- A literal `$` anywhere in `plugin.yml` other than `${version}` breaks the build (`processResources`
+  Groovy expansion). CI guards it.
 - Shading Adventure (making it `implementation`) will *work in testing* and then produce
   class-skew bugs on servers whose bundled Adventure is newer — it must stay `compileOnly`.
   Same trap: adding a second Shadow plugin id (the legacy `com.github.johnrengelman.shadow`
   coexisted with `com.gradleup.shadow` until v1.6.1 — never reintroduce it).
-- `features.statistics` / `features.bstats` are documented toggles that currently do nothing
-  (validated, never enforced). Either wire them up or expect confused-user reports.
 - Reading `plugin.config` from any non-main thread (bStats suppliers, executor jobs) races with
-  `/tpareload`. Use the `@Volatile` fields / `currentXxx` getters.
+  `/tpareload`. Read the published `live` config snapshot / `currentXxx` getters. Config is parsed
+  into a fresh `YamlConfiguration` by `stageConfig()`; never call `reloadConfig()`.
 - On Folia, reading `player.location` (or any entity state) for a player who may belong to
   another region throws. This includes the innocent-looking `playSound(player.location, …)`
   overload. Grep for `.location` when touching Folia paths.
-- `MessageManager.getMessage` substitutes placeholders *before* parsing — a placeholder value
-  containing MiniMessage tags will be parsed as markup. Player names are safe (charset), but
-  never pipe arbitrary user input through a placeholder.
+- Placeholder values are untrusted: `renderMessage` tag-escapes them and substitutes in one pass,
+  so a value can never add click/hover markup. Do not bypass it with your own string replace
+  followed by `deserialize`.
 - Bot testing: Paper's connection throttle (default 4000 ms) kicks simultaneous bot logins —
   the harness staggers logins 5 s apart; keep that. Server must be `online-mode=false` for
   mineflayer's offline auth. mineflayer's protocol support ceiling lags new MC releases —
@@ -329,8 +353,9 @@ fix/optimization releases bump patch (1.6.1). The only place a version is writte
 
 CI (`.github/workflows/`):
 - `ci.yml` — runs on every branch push and every PR into `main`: JDK 21, guards against a
-  stray literal `$` in `plugin.yml`/`messages.yml` (see §6 gotchas), `clean build`, uploads
-  the JAR as a build artifact. No unit tests exist (§9) — this is a build-correctness gate only.
+  stray literal `$` in `plugin.yml` (see §6 gotchas), `clean build` (which runs the JUnit tests),
+  the offline bot-harness runner tests (`node --test bot-test/test/runner.test.js`), and uploads
+  the JAR as a build artifact. Third-party actions are pinned to commit SHAs (tag in a comment).
 - `release.yml` — runs on a `v*.*.*` tag push, or manually via `workflow_dispatch` with a
   **required `tag` input** naming an existing `vX.Y.Z` tag to re-release. The manual path does
   *not* trust which branch/ref the run was launched against — a run launched from `main`
@@ -383,20 +408,22 @@ must exist for users to be notified, and its tag must be `v<semver>`.
    existing maps: `%yotpa_cooldown_remaining%`, `%yotpa_pending_request%`, `%yotpa_back_available%`,
    `%yotpa_performance_mode%`. No config keys needed.
 2. **Combat detection** — cancel countdown on damage. Plan: own `EntityDamageEvent` listener
-   mirroring the movement-cancel pattern (early-return when `teleportData.isEmpty()`), gated by
+   mirroring the movement-cancel pattern (early-return when `ops.isEmpty()`), gated by
    a new `combat.cancel-on-damage` key defaulting **false** (old configs keep behavior; no
    migration). Soft-hooks into CombatLogX/PvPManager tag state are a later, separate layer.
 3. **GUI-based requests** — deferred because it drags in inventory-menu plumbing and is the
    feature most likely to conflict with the "lightweight" positioning; needs a design pass first.
-4. Housekeeping candidates: wire up `features.statistics`/`features.bstats`, `/back` toggle mode
+4. Housekeeping candidates: `/back` toggle mode
    (a dead `currentLocation` variable was removed in 1.6.1 that hinted at it), tab completion.
 
 ---
 
 ## 9. Testing approach (`bot-test/`)
 
-Mineflayer-based end-to-end suite driving real bots against a live server. There are **no unit
-tests** — all verification is build + bot suite. Structure:
+Mineflayer-based end-to-end suite driving real bots against a live server. Deterministic JUnit
+tests in `src/test/kotlin` cover the Bukkit-free core (request/teleport/back state machines,
+config parsing, reload gate, message escaping, stats, version comparison); everything that needs a
+server is verified by this suite. The suite exits non-zero on any failed scenario or stress gate. Structure:
 
 ```
 bot-test/config.js       Server host/port/protocol version, bot names, admin bot, plugin

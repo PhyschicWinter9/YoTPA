@@ -27,6 +27,8 @@ export class Metrics {
     this.samples = [];   // latency in ms
     this.errors = 0;
     this.timeouts = 0;
+    // true/false only for correctness gates; undefined = latency report (never fails the run)
+    this.ok = undefined;
   }
 
   record(ms) { this.samples.push(ms); }
@@ -60,6 +62,7 @@ export class Metrics {
  * Returns latency in ms, or null on timeout.
  */
 function measureLatency(bot, substr, triggerFn, timeoutMs = 5000) {
+  const wanted = (Array.isArray(substr) ? substr : [substr]).map((x) => x.toLowerCase());
   return new Promise((resolve) => {
     const start = Date.now();
     const timer = setTimeout(() => {
@@ -68,7 +71,8 @@ function measureLatency(bot, substr, triggerFn, timeoutMs = 5000) {
     }, timeoutMs);
 
     function handler(msg) {
-      if (msg.toString().toLowerCase().includes(substr.toLowerCase())) {
+      const text = msg.toString().toLowerCase();
+      if (wanted.some((w) => text.includes(w))) {
         clearTimeout(timer);
         bot.removeListener("message", handler);
         resolve(Date.now() - start);
@@ -191,7 +195,8 @@ export async function stressCooldownEnforcement(bots) {
     await sleep(200);
   }
 
-  console.log(`  Blocked by cooldown: ${blocked}/4 (expected 4)`);
+  console.log(`  Blocked by cooldown: ${blocked}/4 (expected 4; needs request-cooldown > ~4s)`);
+  metrics.ok = blocked === 4; // correctness gate
   if (blocked < 4) console.log(`  ⚠️  Some requests bypassed cooldown — possible thread-safety issue!`);
   else             console.log(`  ✅  All cooldown blocks enforced correctly`);
 
@@ -232,7 +237,8 @@ export async function stressExpiryFlood(bots, waitMs = 20000) {
   for (const [, target] of pairs) {
     const latency = await measureLatency(
       target,
-      "no pending",
+      // swept already → "no pending"; expired but not yet swept → rejected as "has expired"
+      ["no pending", "has expired"],
       () => target.chat("/tpaccept"),
       3000
     );
@@ -240,6 +246,7 @@ export async function stressExpiryFlood(bots, waitMs = 20000) {
   }
 
   console.log(`  Expired and cleaned up: ${expiredCount}/${pairs.length}`);
+  metrics.ok = expiredCount === pairs.length; // correctness gate
   if (expiredCount === pairs.length) console.log(`  ✅  All requests expired and cleaned up correctly`);
   else                               console.log(`  ⚠️  Some requests may still be in memory — check cleanup task`);
 
@@ -300,7 +307,7 @@ export function printStressSummary(allMetrics) {
   for (const m of allMetrics) {
     const name = m.label.length > 38 ? m.label.slice(0, 35) + "…" : m.label;
     console.log(
-      `  ${name.padEnd(38)} ${(m.avg + " ms").padStart(7)} ${(m.p95 + " ms").padStart(7)} ${String(m.errors + m.timeouts).padStart(5)}`
+      `  ${name.padEnd(38)} ${(m.avg + " ms").padStart(7)} ${(m.p95 + " ms").padStart(7)} ${String(m.errors + m.timeouts).padStart(5)}  ${m.ok === undefined ? "latency" : m.ok ? "GATE PASS" : "GATE FAIL"}`
     );
   }
   console.log(`${"═".repeat(60)}\n`);

@@ -8,24 +8,47 @@ import org.bukkit.plugin.java.JavaPlugin
 import java.io.File
 import java.util.logging.Level
 
+private val PLACEHOLDER = Regex("""\{([a-z_]+)}""")
+
+/**
+ * Renders an administrator-authored MiniMessage [template]. Placeholder VALUES are untrusted
+ * (e.g. a raw /tpa argument): they are tag-escaped and substituted in a single pass, so they can
+ * never add markup (click/hover/colours) or be re-substituted. `{name}` syntax is unchanged and
+ * still works inside tag arguments, e.g. `<click:open_url:'…/{latest}'>`.
+ */
+internal fun renderMessage(miniMessage: MiniMessage, template: String, placeholders: Map<String, String>): Component {
+    val filled = PLACEHOLDER.replace(template) { m ->
+        placeholders[m.groupValues[1]]?.let(miniMessage::escapeTags) ?: m.value
+    }
+    return try {
+        miniMessage.deserialize(filled)
+    } catch (e: Exception) {
+        // Fallback shows the admin's raw template with plain values — never parsed markup
+        Component.text(PLACEHOLDER.replace(template) { m -> placeholders[m.groupValues[1]] ?: m.value })
+    }
+}
+
 /**
  * Manages all plugin messages with support for customization and internationalization
  */
 class MessageManager(private val plugin: JavaPlugin) {
 
-    // @Volatile: rewritten on the main thread by /tpareload but read from executor
-    // threads (request expiry) and Folia region threads — needs safe publication
+    /** Messages + parsed prefix, published together as one immutable snapshot. */
+    class Messages internal constructor(internal val config: FileConfiguration, internal val prefix: Component)
+
+    // @Volatile reference swap: /tpareload publishes a complete new snapshot; readers on executor
+    // threads and Folia regions never see a half-loaded file or a prefix from another version.
     @Volatile
-    private lateinit var messagesConfig: FileConfiguration
+    private var current: Messages? = null
     private lateinit var messagesFile: File
     private val miniMessage = MiniMessage.miniMessage()
 
-    // Cache for parsed prefix component
-    @Volatile
-    private var prefixComponent: Component? = null
+    private val messagesConfig: FileConfiguration
+        get() = current?.config ?: YamlConfiguration()
 
     /**
-     * Initialize the message manager and load messages
+     * Initialize the message manager and load messages. A broken messages.yml at startup is
+     * logged and the bundled defaults are used instead; the admin's file is never overwritten.
      */
     fun initialize() {
         messagesFile = File(plugin.dataFolder, "messages.yml")
@@ -35,46 +58,40 @@ class MessageManager(private val plugin: JavaPlugin) {
             plugin.saveResource("messages.yml", false)
         }
 
-        loadMessages()
-    }
-
-    /**
-     * Load or reload messages from the configuration file.
-     * Any key missing from the server's messages.yml falls back to the bundled default,
-     * so new keys added in plugin updates are always available without manual migration.
-     */
-    fun loadMessages() {
-        messagesConfig = YamlConfiguration.loadConfiguration(messagesFile)
-
-        // Merge bundled defaults — keys absent in the server file fall through to the JAR resource
-        plugin.getResource("messages.yml")?.bufferedReader()?.use { reader ->
-            val defaults = YamlConfiguration.loadConfiguration(reader)
-            messagesConfig.setDefaults(defaults)
-        }
-
-        // Parse and cache the prefix
-        val prefixString = messagesConfig.getString("prefix") ?: "<green><bold>[<aqua>YoTPA</aqua>]</bold></green> "
-        prefixComponent = parseMessage(prefixString)
-
-        plugin.logger.info("Messages loaded successfully from messages.yml")
-    }
-
-    /**
-     * Reload messages from file
-     */
-    fun reload() {
-        try {
-            loadMessages()
+        current = try {
+            stage()
         } catch (e: Exception) {
-            plugin.logger.log(Level.SEVERE, "Failed to reload messages.yml", e)
+            plugin.logger.log(Level.SEVERE, "messages.yml is invalid — using bundled messages until it is fixed", e)
+            withDefaults(YamlConfiguration())
         }
+        plugin.logger.info("Messages loaded from messages.yml")
+    }
+
+    /**
+     * Reads messages.yml into a new snapshot without publishing it; throws on invalid YAML.
+     * Any key missing from the server's file falls back to the bundled default, so new keys
+     * added in plugin updates are always available without manual migration.
+     */
+    fun stage(): Messages = withDefaults(YamlConfiguration().apply { load(messagesFile) })
+
+    /** Atomically makes a staged snapshot live. */
+    fun publish(messages: Messages) {
+        current = messages
+    }
+
+    private fun withDefaults(config: YamlConfiguration): Messages {
+        plugin.getResource("messages.yml")?.bufferedReader()?.use { reader ->
+            config.setDefaults(YamlConfiguration.loadConfiguration(reader))
+        }
+        val prefixString = config.getString("prefix") ?: "<green><bold>[<aqua>YoTPA</aqua>]</bold></green> "
+        return Messages(config, parseMessage(prefixString))
     }
 
     /**
      * Get the prefix component
      */
     fun getPrefix(): Component {
-        return prefixComponent ?: Component.text("[YoTPA] ")
+        return current?.prefix ?: Component.text("[YoTPA] ")
     }
 
     /**
@@ -85,19 +102,14 @@ class MessageManager(private val plugin: JavaPlugin) {
      * @return Parsed Component with replacements applied
      */
     fun getMessage(path: String, placeholders: Map<String, String> = emptyMap()): Component {
-        var messageString = messagesConfig.getString(path) ?: ""
+        val messageString = messagesConfig.getString(path) ?: ""
 
         if (messageString.isEmpty()) {
             plugin.logger.warning("Message not found for path: $path")
             return Component.text("Message not configured: $path")
         }
 
-        // Replace all placeholders
-        placeholders.forEach { (key, value) ->
-            messageString = messageString.replace("{$key}", value)
-        }
-
-        return parseMessage(messageString)
+        return renderMessage(miniMessage, messageString, placeholders)
     }
 
     /**
@@ -174,6 +186,7 @@ class MessageManager(private val plugin: JavaPlugin) {
 
     // TPAStats Command Messages
     fun getTpaStatsNoPermission() = getMessageWithPrefix("commands.tpastats.no-permission")
+    fun getTpaStatsDisabled() = getMessageWithPrefix("commands.tpastats.disabled")
     fun getTpaStatsHeader() = getMessage("commands.tpastats.header")
     fun getTpaStatsAllTime() = getMessage("commands.tpastats.all-time")
     fun getTpaStatsDaily() = getMessage("commands.tpastats.daily")

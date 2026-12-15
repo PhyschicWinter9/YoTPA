@@ -34,7 +34,8 @@ class PlayerMoveListener(private val plugin: YoTPA) : Listener {
         val origin = plugin.getCountdownOrigin(player) ?: return
 
         val threshold = plugin.getMovementThreshold()
-        if (abs(origin.x - to.x) > threshold ||
+        if (origin.world !== to.world ||   // same coordinates in another world still counts as moving
+            abs(origin.x - to.x) > threshold ||
             abs(origin.y - to.y) > threshold ||
             abs(origin.z - to.z) > threshold
         ) {
@@ -44,18 +45,16 @@ class PlayerMoveListener(private val plugin: YoTPA) : Listener {
 
     @EventHandler(priority = EventPriority.MONITOR)
     fun onPlayerQuit(event: PlayerQuitEvent) {
-        val player = event.player
-        plugin.cancelTeleport(player.uniqueId)
-        plugin.cleanupPlayerOnQuit(player)
+        plugin.cleanupPlayerOnQuit(event.player)
     }
 
     /**
-     * Save the player's death location so /back can return them to where they died.
+     * Death ends any countdown/teleport and saves the death spot for /back.
      * Runs at MONITOR priority so all damage/death cancellations have already resolved.
      */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onPlayerDeath(event: PlayerDeathEvent) {
-        plugin.saveLastLocation(event.entity)
+        plugin.handleDeath(event.entity)
     }
 
     /**
@@ -78,12 +77,11 @@ class PlayerMoveListener(private val plugin: YoTPA) : Listener {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onPlayerTeleport(event: PlayerTeleportEvent) {
-        // Cancel countdown only for non-plugin teleports (e.g. /home, death, nether portal)
-        // END_GATEWAY is excluded to avoid interfering with natural game mechanics
-        if (event.cause != PlayerTeleportEvent.TeleportCause.PLUGIN &&
-            event.cause != PlayerTeleportEvent.TeleportCause.END_GATEWAY
-        ) {
-            plugin.cancelTeleport(event.player.uniqueId)
+        // Any teleport during a COUNTDOWN is someone else's (/home, portals, other plugins' PLUGIN
+        // teleports): YoTPA only teleports after its op moved to TELEPORTING, which this ignores.
+        // END_GATEWAY stays excluded to avoid interfering with natural game mechanics.
+        if (event.cause != PlayerTeleportEvent.TeleportCause.END_GATEWAY) {
+            plugin.cancelCountdownOnExternalTeleport(event.player)
         }
     }
 }

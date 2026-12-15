@@ -1,6 +1,5 @@
 package com.relaxlikes.yoTPA
 
-import io.papermc.paper.threadedregions.scheduler.ScheduledTask
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.title.Title
 import org.bukkit.Bukkit
@@ -9,9 +8,12 @@ import org.bukkit.NamespacedKey
 import org.bukkit.Registry
 import org.bukkit.Sound
 import org.bukkit.command.Command
+import org.bukkit.configuration.file.YamlConfiguration
 import org.bukkit.command.CommandSender
 import org.bukkit.entity.Player
 import org.bukkit.plugin.java.JavaPlugin
+import java.io.File
+import java.time.Duration
 import java.util.*
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -36,10 +38,6 @@ class YoTPA : JavaPlugin() {
 
     // ─── Performance mode ─────────────────────────────────────────────────────
 
-    enum class PerformanceMode {
-        AUTO, ULTRA_LIGHT, LIGHT, BALANCED, HIGH_PERFORMANCE
-    }
-
     @Volatile
     private var performanceMode: PerformanceMode = PerformanceMode.AUTO
 
@@ -50,75 +48,52 @@ class YoTPA : JavaPlugin() {
     // All maps are ConcurrentHashMap — safe for concurrent read/write from
     // main thread, executor workers, and Folia region threads simultaneously.
 
-    private lateinit var tpaRequests: ConcurrentHashMap<UUID, TpaRequest>
-    private lateinit var cooldowns: ConcurrentHashMap<UUID, Long>
-    private lateinit var teleportTasks: ConcurrentHashMap<UUID, ScheduledTask>
-    private lateinit var teleportData: ConcurrentHashMap<UUID, TeleportData>
+    private lateinit var requests: RequestBook
+    private lateinit var cooldowns: ConcurrentHashMap<UUID, Long>  // System.nanoTime() of last request
+    // Current teleport operation per teleporter; its origin doubles as the movement-cancel origin
+    // (in-memory, not PDC: O(1) lookup on every PlayerMoveEvent, no cross-restart pollution)
+    private lateinit var ops: TeleportOps
     private lateinit var playerNameCache: ConcurrentHashMap<UUID, String>
+    private lateinit var history: BackHistory                                  // /back destinations
+    private lateinit var backCooldowns: ConcurrentHashMap<UUID, Long>          // /back use, System.nanoTime()
 
-    // In-memory location tracking — replaces PDC (no serialization overhead,
-    // no cross-restart pollution, O(1) lookup on every PlayerMoveEvent)
-    private lateinit var countdownOrigins: ConcurrentHashMap<UUID, Location>  // movement-cancel origin
-    private lateinit var lastLocations: ConcurrentHashMap<UUID, Location>      // /back destination
-    private lateinit var backCooldowns: ConcurrentHashMap<UUID, Long>          // /back cooldown timestamps
-
-    // ─── Configuration values (volatile — written on main thread, read anywhere)
-
+    // False before enable completes and from the start of disable: late async callbacks bail out
     @Volatile
-    private var requestTimeout = 60
+    private var running = false
 
-    @Volatile
-    private var requestCooldown = 30
+    // ─── Configuration (one immutable snapshot, swapped atomically) ─────────────
+    // Written by startup and /tpareload, read from any thread (commands, Folia regions,
+    // executor sweep, bStats). Sounds are resolved from the registry once per snapshot so
+    // playSound() needs zero registry lookups.
 
-    @Volatile
-    private var teleportDelay = 5
-
-    @Volatile
-    private var backCooldown = 30
-
-    @Volatile
-    private var soundsEnabled = true
-
-    @Volatile
-    private var titlesEnabled = true
-
-    // Sound keys AND resolved Sound objects — keys used for display/config,
-    // resolved Sound cached once at load so playSound() needs zero registry lookups.
-    @Volatile
-    private var countdownSoundKey = NamespacedKey.minecraft("block.note_block.pling")
-
-    @Volatile
-    private var successSoundKey = NamespacedKey.minecraft("entity.enderman.teleport")
-
-    @Volatile
-    private var cancelSoundKey = NamespacedKey.minecraft("entity.villager.no")
-
-    @Volatile
-    private var requestSoundKey = NamespacedKey.minecraft("entity.experience_orb.pickup")
-
-    @Volatile
-    private var countdownSound: Sound? = null
-
-    @Volatile
-    private var successSound: Sound? = null
-
-    @Volatile
-    private var cancelSound: Sound? = null
-
-    @Volatile
-    private var requestSound: Sound? = null
-
-    // Title.Times created once — immutable, allocation-free on every countdown tick
-    private val titleTimes: Title.Times = Title.Times.times(
-        java.time.Duration.ofMillis(250),
-        java.time.Duration.ofSeconds(6),
-        java.time.Duration.ofMillis(500)
+    private class Live(
+        val cfg: PluginConfig,
+        val countdownSound: Sound?,
+        val successSound: Sound?,
+        val cancelSound: Sound?,
+        val requestSound: Sound?,
     )
+
+    @Volatile
+    private var live = Live(PluginConfig(), null, null, null, null)
+
+    private val requestTimeout get() = live.cfg.requestTimeout
+    private val requestCooldown get() = live.cfg.requestCooldown
+    private val teleportDelay get() = live.cfg.teleportDelay
+    private val backCooldown get() = live.cfg.backCooldown
+    private val soundsEnabled get() = live.cfg.soundsEnabled
+    private val titlesEnabled get() = live.cfg.titlesEnabled
+    private val countdownSound get() = live.countdownSound
+    private val successSound get() = live.successSound
+    private val cancelSound get() = live.cancelSound
+    private val requestSound get() = live.requestSound
+
+    private val reloadGate = ReloadGate()
 
     // Cached performance settings — written only from main thread, read from any thread
     @Volatile
     private var cachedSettings: PerformanceSettings? = null
-    private inline val settings: PerformanceSettings get() = cachedSettings ?: getPerformanceSettings()
+    private inline val settings: PerformanceSettings get() = cachedSettings ?: PerformanceSettings.of(detectedMode)
 
     // Paper batch countdown task (single repeating task for all active countdowns)
     private var paperBatchTaskId: Int = -1
@@ -133,51 +108,14 @@ class YoTPA : JavaPlugin() {
     private lateinit var messageManager: MessageManager
     private lateinit var updateChecker: UpdateChecker
 
-    // ─── Data classes ─────────────────────────────────────────────────────────
-
-    private data class PerformanceSettings(
-        val useExecutor: Boolean,
-        val executorThreads: Int,
-        val countdownInterval: Long,
-        val expirationInterval: Long,
-        val cleanupInterval: Long,
-        val initialCapacity: Int,
-        val loadFactor: Float,
-        val concurrencyLevel: Int,
-        val enablePlayerCache: Boolean,
-        val enableTeleportDataCache: Boolean,
-        val movementThreshold: Double
-    )
-
-    data class TeleportData(
-        // Store UUID, not Player — avoids zombie Player references (Golden Rule #2)
-        // and cross-region Player access on Folia. Player is resolved fresh each tick.
-        val destinationUUID: UUID,
-        val startTime: Long,
-        val duration: Int,
-        // @Volatile: processCountdown may run from different Folia region threads across ticks
-        @Volatile var lastShownSecond: Int = -1
-    )
-
-    data class TpaRequest(
-        val requesterUUID: UUID,
-        val targetUUID: UUID,
-        val timestamp: Long,
-        val isHereRequest: Boolean,
-        // Captured on the main thread at request creation so checkExpiredRequests() can
-        // honour bypass.timeout without touching the Bukkit API from an executor thread.
-        val bypassTimeout: Boolean = false
-    )
-
     // ─── Lifecycle ────────────────────────────────────────────────────────────
 
     override fun onEnable() {
         saveDefaultConfig()
-        reloadConfig()
-        loadConfig()
+        loadStartupConfig()
 
         detectAndApplyPerformanceMode()
-        cachedSettings = getPerformanceSettings()
+        cachedSettings = PerformanceSettings.of(detectedMode)
 
         initializeDataStructures()
         initializeExecutor()
@@ -188,12 +126,11 @@ class YoTPA : JavaPlugin() {
         bStats = BStatsTPA(this)
         bStats.initialize()
 
-        updateChecker = UpdateChecker(this, pluginVersion, "PhyschicWinter9/YoTPA", messageManager)
+        updateChecker = UpdateChecker(this, pluginVersion, "PhyschicWinter9/YoTPA", messageManager) { soundsEnabled }
         updateChecker.check()
 
         registerCommands()
-        // PlayerMoveListener reads movementThreshold directly from plugin.getMovementThreshold()
-        // so it always reflects the current value after /tpareload — no stale capture
+        // PlayerMoveListener reads the threshold from the performance settings fixed at enable
         server.pluginManager.registerEvents(PlayerMoveListener(plugin = this), this)
         server.pluginManager.registerEvents(updateChecker, this)
 
@@ -209,94 +146,61 @@ class YoTPA : JavaPlugin() {
         logger.info("Performance Mode: ${detectedMode.name}")
         logger.info("Optimization Level: ${getOptimizationLevel()}")
         logger.info("═══════════════════════════════════════")
+        running = true
     }
 
     override fun onDisable() {
-        if (isFolia) {
-            teleportTasks.values.forEach { task -> runCatching { task.cancel() } }
-        } else if (paperBatchTaskId != -1) {
+        running = false
+        // Folia countdown tasks need no handle: once ops is cleared their stale-task guard cancels them
+        if (!isFolia && paperBatchTaskId != -1) {
             runCatching { Bukkit.getScheduler().cancelTask(paperBatchTaskId) }
         }
 
+        // Worker jobs are idempotent sweeps — stop them now instead of blocking shutdown for seconds
         executor?.let { exec ->
-            exec.shutdown()
+            exec.shutdownNow()
             try {
-                if (!exec.awaitTermination(5, TimeUnit.SECONDS)) {
-                    exec.shutdownNow()
-                    if (!exec.awaitTermination(5, TimeUnit.SECONDS)) {
-                        logger.warning("Executor service did not terminate!")
-                    }
-                }
+                if (!exec.awaitTermination(1, TimeUnit.SECONDS)) logger.warning("Worker threads still stopping")
             } catch (_: InterruptedException) {
-                exec.shutdownNow()
                 Thread.currentThread().interrupt()
             }
         }
 
-        bStats.shutdown()
-        updateChecker.shutdown()
-        clearAllData()
+        // isInitialized guards: onDisable also runs after a failed or partial onEnable
+        if (::bStats.isInitialized) bStats.shutdown()
+        if (::updateChecker.isInitialized) updateChecker.shutdown()
+        if (::ops.isInitialized) clearAllData()
 
         logger.info("YoTPA plugin has been disabled!")
     }
 
-    // ─── Countdown origin tracking (in-memory) ────────────────────────────────
-    // Previously stored in PersistentDataContainer (PDC), which:
-    //   • serialised/deserialised a Location string on every PlayerMoveEvent
-    //   • persisted entries across server restarts (crash = stale data forever)
-    // ConcurrentHashMap gives O(1) lookups with zero serialisation cost.
-
-    /** Called by PlayerMoveListener — must be fast, called on every position change. */
-    fun getCountdownOrigin(player: Player): Location? = countdownOrigins[player.uniqueId]
-
-    private fun storeCountdownOrigin(uuid: UUID, location: Location) {
-        countdownOrigins[uuid] = location
-    }
-
-    private fun removeCountdownOrigin(uuid: UUID) {
-        countdownOrigins.remove(uuid)
-    }
+    /** Called by PlayerMoveListener on every position change — O(1), null unless a countdown runs. */
+    fun getCountdownOrigin(player: Player): Location? = ops.countdownOrigin(player.uniqueId)
 
     // ─── Performance mode detection ───────────────────────────────────────────
 
+    /** Startup only: the effective mode is fixed for the process lifetime (executor, maps, task periods). */
     private fun detectAndApplyPerformanceMode() {
-        val configMode = try {
-            PerformanceMode.valueOf(config.getString("performance.mode", "AUTO")!!.uppercase())
-        } catch (_: Exception) {
-            PerformanceMode.AUTO
-        }
-
-        performanceMode = configMode
-
-        detectedMode = if (configMode == PerformanceMode.AUTO) {
-            val maxMemory = getMaxMemoryMB()
-            when {
-                maxMemory <= 768 -> PerformanceMode.ULTRA_LIGHT
-                maxMemory <= 1536 -> PerformanceMode.LIGHT
-                maxMemory <= 3072 -> PerformanceMode.BALANCED
-                else -> PerformanceMode.HIGH_PERFORMANCE
-            }
-        } else {
-            configMode
-        }
-
+        performanceMode = live.cfg.mode
+        detectedMode = resolveMode(performanceMode)
         logger.info("Performance mode: $performanceMode (detected: $detectedMode)")
     }
 
-    private fun initializeDataStructures() {
-        val s = getPerformanceSettings()
+    private fun resolveMode(requested: PerformanceMode): PerformanceMode =
+        if (requested == PerformanceMode.AUTO) PerformanceMode.forHeap(getMaxMemoryMB()) else requested
 
-        tpaRequests = ConcurrentHashMap(s.initialCapacity, s.loadFactor, s.concurrencyLevel)
+    private fun initializeDataStructures() {
+        val s = settings
+
+        requests = RequestBook(ConcurrentHashMap(s.initialCapacity, s.loadFactor, s.concurrencyLevel))
         cooldowns = ConcurrentHashMap(s.initialCapacity * 2, s.loadFactor, s.concurrencyLevel)
-        teleportTasks = ConcurrentHashMap(s.initialCapacity, s.loadFactor, s.concurrencyLevel)
-        countdownOrigins = ConcurrentHashMap(s.initialCapacity, s.loadFactor, s.concurrencyLevel)
-        lastLocations = ConcurrentHashMap(s.initialCapacity, s.loadFactor, s.concurrencyLevel)
+        history = BackHistory(ConcurrentHashMap(s.initialCapacity, s.loadFactor, s.concurrencyLevel))
         backCooldowns = ConcurrentHashMap(s.initialCapacity * 2, s.loadFactor, s.concurrencyLevel)
 
-        teleportData = if (s.enableTeleportDataCache)
-            ConcurrentHashMap(s.initialCapacity, s.loadFactor, s.concurrencyLevel)
-        else
-            ConcurrentHashMap(4, 0.75f, 1)
+        ops = TeleportOps(
+            if (s.enableTeleportDataCache) ConcurrentHashMap(s.initialCapacity, s.loadFactor, s.concurrencyLevel)
+            else ConcurrentHashMap(4, 0.75f, 1)
+        )
 
         playerNameCache = if (s.enablePlayerCache)
             ConcurrentHashMap(s.initialCapacity * 2, s.loadFactor, s.concurrencyLevel)
@@ -305,7 +209,7 @@ class YoTPA : JavaPlugin() {
     }
 
     private fun initializeExecutor() {
-        val s = getPerformanceSettings()
+        val s = settings
         if (s.useExecutor) {
             executor = Executors.newScheduledThreadPool(s.executorThreads) { runnable ->
                 Thread(runnable, "YoTPA-Worker-${workerThreadCounter.incrementAndGet()}").apply {
@@ -313,46 +217,6 @@ class YoTPA : JavaPlugin() {
                     priority = Thread.NORM_PRIORITY
                 }
             }
-        }
-    }
-
-    private fun getPerformanceSettings(): PerformanceSettings {
-        return when (detectedMode) {
-            PerformanceMode.ULTRA_LIGHT -> PerformanceSettings(
-                useExecutor = false, executorThreads = 0,
-                countdownInterval = 20L, expirationInterval = 600L, cleanupInterval = 6000L,
-                initialCapacity = 8, loadFactor = 0.75f, concurrencyLevel = 2,
-                enablePlayerCache = false, enableTeleportDataCache = false, movementThreshold = 0.5
-            )
-
-            PerformanceMode.LIGHT -> PerformanceSettings(
-                useExecutor = true, executorThreads = 2,
-                countdownInterval = 20L, expirationInterval = 400L, cleanupInterval = 4800L,
-                initialCapacity = 16, loadFactor = 0.75f, concurrencyLevel = 2,
-                enablePlayerCache = true, enableTeleportDataCache = false, movementThreshold = 0.4
-            )
-
-            PerformanceMode.BALANCED -> PerformanceSettings(
-                useExecutor = true, executorThreads = 3,
-                countdownInterval = 20L, expirationInterval = 200L, cleanupInterval = 2400L,
-                initialCapacity = 16, loadFactor = 0.75f, concurrencyLevel = 4,
-                enablePlayerCache = true, enableTeleportDataCache = true, movementThreshold = 0.3
-            )
-
-            PerformanceMode.HIGH_PERFORMANCE -> PerformanceSettings(
-                useExecutor = true, executorThreads = 4,
-                countdownInterval = 5L, expirationInterval = 100L, cleanupInterval = 1200L,
-                initialCapacity = 32, loadFactor = 0.75f, concurrencyLevel = 8,
-                enablePlayerCache = true, enableTeleportDataCache = true, movementThreshold = 0.25
-            )
-            // AUTO is always resolved to a concrete tier before getPerformanceSettings() is called.
-            // This branch is a safety net — never reached in normal operation.
-            PerformanceMode.AUTO -> PerformanceSettings(
-                useExecutor = true, executorThreads = 3,
-                countdownInterval = 20L, expirationInterval = 200L, cleanupInterval = 2400L,
-                initialCapacity = 16, loadFactor = 0.75f, concurrencyLevel = 4,
-                enablePlayerCache = true, enableTeleportDataCache = true, movementThreshold = 0.3
-            )
         }
     }
 
@@ -366,13 +230,16 @@ class YoTPA : JavaPlugin() {
     val currentRequestTimeout: Int get() = requestTimeout
     val currentRequestCooldown: Int get() = requestCooldown
     val currentTitlesEnabled: Boolean get() = titlesEnabled
+    val currentStatisticsEnabled: Boolean get() = live.cfg.statisticsEnabled
+    val currentBstatsEnabled: Boolean get() = live.cfg.bstatsEnabled
 
     /**
-     * Save a player's current location as their /back destination.
-     * Called by PlayerMoveListener on death so /back returns to the death spot.
+     * Death (player's own thread): any pre-death countdown or in-flight teleport becomes stale —
+     * a late completion can no longer publish over the death spot — then the death spot is saved.
      */
-    fun saveLastLocation(player: Player) {
-        lastLocations[player.uniqueId] = player.location.clone()
+    fun handleDeath(player: Player) {
+        if (ops.invalidate(player.uniqueId) != null) endTitle(player)
+        history.save(player.uniqueId, player.location.clone())
     }
 
     /**
@@ -380,7 +247,7 @@ class YoTPA : JavaPlugin() {
      * Only sent if the player actually has a saved death location.
      */
     fun sendDeathBackNotification(player: Player) {
-        if (lastLocations.containsKey(player.uniqueId)) {
+        if (history.has(player.uniqueId)) {
             sendMessage(player, messageManager.getBackDeathSaved())
         }
     }
@@ -471,9 +338,10 @@ class YoTPA : JavaPlugin() {
     }
 
     private fun handleTpAcceptCommand(player: Player) {
-        val request = tpaRequests.remove(player.uniqueId)
-        if (request == null) {
-            sendMessage(player, messageManager.getTpAcceptNoRequest()); return
+        val request = when (val take = requests.take(player.uniqueId, System.nanoTime(), requestTimeout)) {
+            Take.None -> { sendMessage(player, messageManager.getTpAcceptNoRequest()); return }
+            is Take.Expired -> { notifyExpired(take.request); return }
+            is Take.Live -> take.request
         }
 
         val requester = Bukkit.getPlayer(request.requesterUUID)
@@ -491,9 +359,10 @@ class YoTPA : JavaPlugin() {
     }
 
     private fun handleTpDenyCommand(player: Player) {
-        val request = tpaRequests.remove(player.uniqueId)
-        if (request == null) {
-            sendMessage(player, messageManager.getTpDenyNoRequest()); return
+        val request = when (val take = requests.take(player.uniqueId, System.nanoTime(), requestTimeout)) {
+            Take.None -> { sendMessage(player, messageManager.getTpDenyNoRequest()); return }
+            is Take.Expired -> { notifyExpired(take.request); return }
+            is Take.Live -> take.request
         }
 
         val requester = Bukkit.getPlayer(request.requesterUUID)
@@ -515,102 +384,114 @@ class YoTPA : JavaPlugin() {
         }
 
         // Cooldown check — bypass permission skips this block entirely
-        if (backCooldown > 0 && !player.hasPermission("yotpa.bypass.back-cooldown")) {
-            val lastUse = backCooldowns[player.uniqueId]
-            if (lastUse != null) {
-                val elapsed = System.currentTimeMillis() - lastUse
-                val remaining = backCooldown * 1000L - elapsed
-                if (remaining > 0) {
-                    sendMessage(player, messageManager.getBackCooldown((remaining + 999) / 1000))
-                    return
-                }
+        if (!player.hasPermission("yotpa.bypass.back-cooldown")) {
+            val remaining = cooldownRemainingSeconds(backCooldowns[player.uniqueId], System.nanoTime(), backCooldown)
+            if (remaining > 0) {
+                sendMessage(player, messageManager.getBackCooldown(remaining))
+                return
             }
         }
 
-        val lastLocation = lastLocations[player.uniqueId]
+        val uuid = player.uniqueId
+        val saved = history.peek(uuid)
         // isWorldLoaded guard: the saved world may have been unloaded since (Multiverse etc.) —
         // teleport/teleportAsync would throw instead of failing gracefully
-        if (lastLocation == null || !lastLocation.isWorldLoaded) {
-            if (lastLocation != null) lastLocations.remove(player.uniqueId)
+        if (saved == null || !saved.isWorldLoaded) {
+            if (saved != null) history.discard(uuid, saved)
             sendMessage(player, messageManager.getBackNoLocation())
             return
         }
 
-        if (isFolia) {
-            player.teleportAsync(lastLocation).thenAccept { success ->
-                if (success) {
-                    // Single-use: consume the saved location so a second /back says "no location"
-                    lastLocations.remove(player.uniqueId)
-                    if (backCooldown > 0) backCooldowns[player.uniqueId] = System.currentTimeMillis()
-                    // sendMessage + playSound must be on the player's region thread
-                    player.scheduler.run(this, { _ ->
-                        sendMessage(player, messageManager.getBackTeleporting())
-                        playSound(player, successSound)
-                    }, null)
+        // One /back at a time, and never on top of an in-flight TPA teleport
+        val attempt = if (ops[uuid]?.phase == TeleportOp.Phase.TELEPORTING) null else history.tryBegin(uuid)
+        if (attempt == null) {
+            sendMessage(player, messageManager.getTeleportCancelledGeneral())
+            return
+        }
+
+        // teleportAsync on Paper too: the saved spot may be in an unloaded chunk, and the async
+        // variant loads it without stalling the main thread
+        val future = try {
+            player.teleportAsync(saved)
+        } catch (e: Exception) {
+            history.complete(uuid, saved, success = false, attempt = attempt)
+            logger.log(Level.WARNING, "/back teleport could not start", e)
+            sendMessage(player, messageManager.getTeleportCancelledGeneral())
+            return
+        }
+        future.whenComplete { success, error ->
+            if (error != null) logger.log(Level.WARNING, "/back teleport failed", error)
+            val ok = success == true && error == null
+            // Single-use: success consumes exactly this record; failure keeps it for a retry
+            history.complete(uuid, saved, ok, attempt)
+            // a player who quit meanwhile starts a fresh session: no cooldown from the old one
+            if (!running || !player.isOnline) return@whenComplete
+            if (ok) backCooldowns[uuid] = System.nanoTime()
+            // feedback on the player's own thread (Folia); null = player already gone
+            player.scheduler.run(this, { _ ->
+                if (ok) {
+                    sendMessage(player, messageManager.getBackTeleporting())
+                    playSound(player, successSound)
+                } else {
+                    sendMessage(player, messageManager.getTeleportCancelledGeneral())
                 }
-            }
-        } else {
-            // teleport() returns false if the world is unloaded or another plugin cancels it
-            if (player.teleport(lastLocation)) {
-                // Single-use: consume the saved location so a second /back says "no location"
-                lastLocations.remove(player.uniqueId)
-                if (backCooldown > 0) backCooldowns[player.uniqueId] = System.currentTimeMillis()
-                sendMessage(player, messageManager.getBackTeleporting())
-                playSound(player, successSound)
-            }
+            }, null)
         }
     }
 
+    // In-game only (README: "use /tpareload in-game"); console reload is a deferred product decision.
     private fun handleReloadCommand(player: Player) {
         if (!player.hasPermission("yotpa.reload")) {
             sendMessage(player, messageManager.getTpaReloadNoPermission())
             return
         }
 
-        val reloadOk = runCatching {
-            reloadConfig()
-            messageManager.reload()
-            true
-        }.getOrElse { e ->
-            sendMessage(player, messageManager.getTpaReloadFailed())
-            player.sendMessage(messageManager.getTpaReloadError(e.message ?: "Unknown error"))
-            player.sendMessage(messageManager.getTpaReloadFixSyntax())
-            logger.log(Level.SEVERE, "Failed to reload config", e)
-            false
+        // Stage config + messages, validate, and only then publish both. A failure at any step
+        // leaves the previous complete state live.
+        val result = reloadGate.reload(
+            stage = { stageConfig() to messageManager.stage() },
+            errorsOf = { (check, _) -> check.errors },
+            publish = { (check, messages) ->
+                messageManager.publish(messages)
+                publishConfig(check.config)
+            }
+        )
+
+        fun warnings(list: List<String>) {
+            if (list.isEmpty()) return
+            sendMessage(player, messageManager.getTpaReloadWarningsHeader())
+            list.forEach { player.sendMessage(messageManager.getTpaReloadWarningItem(it)) }
         }
 
-        if (!reloadOk) return
-
-        val result = validateConfig()
-
-        if (result.isValid) {
-            loadConfig()
-            val oldMode = detectedMode
-            detectAndApplyPerformanceMode()
-            cachedSettings = getPerformanceSettings()
-
-            sendMessage(player, messageManager.getTpaReloadSuccess())
-
-            if (result.warnings.isNotEmpty()) {
-                sendMessage(player, messageManager.getTpaReloadWarningsHeader())
-                result.warnings.forEach { player.sendMessage(messageManager.getTpaReloadWarningItem(it)) }
+        when (result) {
+            ReloadResult.Busy -> {
+                sendMessage(player, messageManager.getTpaReloadFailed())
+                player.sendMessage(messageManager.getTpaReloadError("Another reload is already running"))
             }
-
-            if (oldMode != detectedMode) {
-                sendMessage(player, messageManager.getTpaReloadModeChanged(oldMode.name, detectedMode.name))
-                sendMessage(player, messageManager.getTpaReloadRestartRecommended())
+            is ReloadResult.LoadFailed -> {
+                sendMessage(player, messageManager.getTpaReloadFailed())
+                player.sendMessage(messageManager.getTpaReloadError(result.error.message ?: "Unknown error"))
+                player.sendMessage(messageManager.getTpaReloadFixSyntax())
+                logger.log(Level.SEVERE, "Failed to reload config.yml / messages.yml", result.error)
             }
-        } else {
-            sendMessage(player, messageManager.getTpaReloadValidationFailed())
-            result.errors.forEach { player.sendMessage(messageManager.getTpaReloadErrorItem(it)) }
-
-            if (result.warnings.isNotEmpty()) {
-                sendMessage(player, messageManager.getTpaReloadWarningsHeader())
-                result.warnings.forEach { player.sendMessage(messageManager.getTpaReloadWarningItem(it)) }
+            is ReloadResult.Rejected -> {
+                sendMessage(player, messageManager.getTpaReloadValidationFailed())
+                result.errors.forEach { player.sendMessage(messageManager.getTpaReloadErrorItem(it)) }
+                warnings(result.candidate.first.warnings)
+                sendMessage(player, messageManager.getTpaReloadNotApplied())
+                sendMessage(player, messageManager.getTpaReloadUsingPrevious())
             }
-
-            sendMessage(player, messageManager.getTpaReloadNotApplied())
-            sendMessage(player, messageManager.getTpaReloadUsingPrevious())
+            is ReloadResult.Applied -> {
+                sendMessage(player, messageManager.getTpaReloadSuccess())
+                warnings(result.candidate.first.warnings)
+                // The running mode (executor, maps, task periods) is fixed at enable. Report a
+                // different requested mode honestly instead of half-applying it.
+                val requested = resolveMode(result.candidate.first.config.mode)
+                if (requested != detectedMode) {
+                    sendMessage(player, messageManager.getTpaReloadModeChanged(detectedMode.name, requested.name))
+                    sendMessage(player, messageManager.getTpaReloadRestartRecommended())
+                }
+            }
         }
     }
 
@@ -619,28 +500,25 @@ class YoTPA : JavaPlugin() {
             sendMessage(player, messageManager.getTpaStatsNoPermission())
             return
         }
+        if (!live.cfg.statisticsEnabled) {
+            sendMessage(player, messageManager.getTpaStatsDisabled())
+            return
+        }
 
-        val stats = bStats.getStatistics()
-        val acceptanceRate = bStats.getAcceptanceRate()
+        val stats = bStats.stats
+        fun counts(s: StatCounts) {
+            player.sendMessage(messageManager.getTpaStatsSent(s.sent.toString()))
+            player.sendMessage(messageManager.getTpaStatsAccepted(s.accepted.toString()))
+            player.sendMessage(messageManager.getTpaStatsDenied(s.denied.toString()))
+            player.sendMessage(messageManager.getTpaStatsExpired(s.expired.toString()))
+        }
 
         player.sendMessage(messageManager.getTpaStatsHeader())
-
-        stats["All-Time"]?.let { s ->
-            player.sendMessage(messageManager.getTpaStatsAllTime())
-            player.sendMessage(messageManager.getTpaStatsSent(s["Sent"].toString()))
-            player.sendMessage(messageManager.getTpaStatsAccepted(s["Accepted"].toString()))
-            player.sendMessage(messageManager.getTpaStatsDenied(s["Denied"].toString()))
-            player.sendMessage(messageManager.getTpaStatsExpired(s["Expired"].toString()))
-            player.sendMessage(messageManager.getTpaStatsAcceptanceRate(acceptanceRate.toString()))
-        }
-
-        stats["Daily"]?.let { s ->
-            player.sendMessage(messageManager.getTpaStatsDaily())
-            player.sendMessage(messageManager.getTpaStatsSent(s["Sent"].toString()))
-            player.sendMessage(messageManager.getTpaStatsAccepted(s["Accepted"].toString()))
-            player.sendMessage(messageManager.getTpaStatsDenied(s["Denied"].toString()))
-            player.sendMessage(messageManager.getTpaStatsExpired(s["Expired"].toString()))
-        }
+        player.sendMessage(messageManager.getTpaStatsAllTime())   // since server start
+        counts(stats.sinceStart())
+        player.sendMessage(messageManager.getTpaStatsAcceptanceRate(stats.acceptanceRate().toString()))
+        player.sendMessage(messageManager.getTpaStatsDaily())     // server-local calendar day
+        counts(stats.daily())
     }
 
     private fun handleInfoCommand(player: Player) {
@@ -655,11 +533,14 @@ class YoTPA : JavaPlugin() {
         player.sendMessage(messageManager.getTpaInfoAvailableRam(getAvailableMemoryMB().toString()))
         player.sendMessage(messageManager.getTpaInfoMaxRam(getMaxMemoryMB().toString()))
         player.sendMessage(messageManager.getTpaInfoOptimization(getOptimizationLevel()))
-        player.sendMessage(messageManager.getTpaInfoActiveRequests(tpaRequests.size.toString()))
-        player.sendMessage(messageManager.getTpaInfoActiveTeleports(teleportData.size.toString()))
+        player.sendMessage(messageManager.getTpaInfoActiveRequests(requests.size.toString()))
+        player.sendMessage(messageManager.getTpaInfoActiveTeleports(ops.size.toString()))
     }
 
     // ─── Teleport lifecycle ───────────────────────────────────────────────────
+    // Each accepted request becomes one TeleportOp: COUNTDOWN → TELEPORTING → ended. Every
+    // task/callback checks it still owns the op (TeleportOps), so a stale tick, a late
+    // destination snapshot or a late teleport completion can never touch a newer operation.
 
     fun startTeleportCountdown(teleporter: Player, destination: Player) {
         if (isFolia) {
@@ -668,6 +549,7 @@ class YoTPA : JavaPlugin() {
             // registration must run on ITS region thread. Dispatching also serialises the
             // countdown start with the teleporter's move events, closing the window where
             // a movement-cancel fires before the task handle is registered.
+            // null = teleporter already retired: nothing was started, nothing to clean up.
             teleporter.scheduler.run(this, { _ -> beginCountdown(teleporter, destination) }, null)
         } else {
             beginCountdown(teleporter, destination)
@@ -675,65 +557,64 @@ class YoTPA : JavaPlugin() {
     }
 
     private fun beginCountdown(teleporter: Player, destination: Player) {
-        cancelTeleport(teleporter.uniqueId)
-
-        storeCountdownOrigin(teleporter.uniqueId, teleporter.location.clone())
-
-        val data = TeleportData(
+        val uuid = teleporter.uniqueId
+        val delay = teleportDelay
+        val op = TeleportOp(
             destinationUUID = destination.uniqueId,
-            startTime = System.currentTimeMillis(),
-            duration = teleportDelay * 1000,
-            lastShownSecond = teleportDelay
+            origin = teleporter.location.clone(),   // teleporter's own thread
+            startNanos = System.nanoTime(),
+            durationNanos = delay * NANOS_PER_SECOND
         )
-        teleportData[teleporter.uniqueId] = data
+        op.lastShownSecond = delay
+        // A newer accept replaces a running countdown, but never an in-flight teleport
+        if (!ops.start(uuid, op)) {
+            sendMessage(teleporter, messageManager.getTeleportCancelledGeneral())
+            return
+        }
 
         if (titlesEnabled) {
-            teleporter.showTitle(
-                Title.title(
-                    messageManager.getTeleportTitle(),
-                    messageManager.getTeleportSubtitle(),
-                    titleTimes
-                )
-            )
+            // Title stays for the configured delay; it is cleared on every terminal outcome
+            val times = Title.Times.times(Duration.ofMillis(250), Duration.ofSeconds(delay.toLong()), Duration.ofMillis(500))
+            teleporter.showTitle(Title.title(messageManager.getTeleportTitle(), messageManager.getTeleportSubtitle(), times))
         }
-        sendCountdownMessage(teleporter, teleportDelay)
+        sendCountdownMessage(teleporter, delay)
 
         // Folia: per-entity task required for region-thread ownership
         // Paper: the single batch task in startPaperBatchTask() handles all countdowns
         if (isFolia) {
-            teleporter.scheduler.runAtFixedRate(this, { task ->
-                // Stale-task guard: never advance a countdown whose data entry was
-                // cancelled or replaced — cancel this task instead of touching the map,
-                // which may already hold the handle of a newer countdown.
-                if (teleportData[teleporter.uniqueId] !== data) task.cancel()
-                else processCountdown(teleporter, data)
-            }, null, settings.countdownInterval, settings.countdownInterval)
-                ?.let { teleportTasks[teleporter.uniqueId] = it }
+            val task = teleporter.scheduler.runAtFixedRate(this, { task ->
+                // Stale-task guard: a cancelled, replaced or already-dispatched op stops its own
+                // task — never touching the map, which may already hold a newer operation.
+                if (!ops.isCurrent(uuid, op) || op.phase != TeleportOp.Phase.COUNTDOWN) task.cancel()
+                else processCountdown(teleporter, op)
+            }, { ops.end(uuid, op) }, settings.countdownTicks, settings.countdownTicks)
+            // null = teleporter retired between start and registration: drop the op, don't leak it
+            if (task == null) ops.end(uuid, op)
         }
     }
 
-    private fun processCountdown(teleporter: Player, data: TeleportData) {
-        // Resolve Player fresh each tick — safe from any thread, avoids zombie references.
-        // Bukkit.getPlayer() returns null for offline players, making the isOnline check redundant
-        // and avoiding an entity-API call from a potentially foreign region thread on Folia.
-        val destination = Bukkit.getPlayer(data.destinationUUID)
+    /** Runs on the teleporter's own thread (Folia entity task / Paper main thread). */
+    private fun processCountdown(teleporter: Player, op: TeleportOp) {
+        val uuid = teleporter.uniqueId
+        // Resolve the destination fresh each tick — safe from any thread, no zombie references.
+        val destination = Bukkit.getPlayer(op.destinationUUID)
         if (destination == null) {
-            cancelTeleport(teleporter.uniqueId)
-            sendMessage(teleporter, messageManager.getTeleportCancelledDestinationOffline())
-            playSound(teleporter, cancelSound)
+            if (ops.end(uuid, op)) {
+                endTitle(teleporter)
+                sendMessage(teleporter, messageManager.getTeleportCancelledDestinationOffline())
+                playSound(teleporter, cancelSound)
+            }
             return
         }
 
-        val elapsed = System.currentTimeMillis() - data.startTime
-        val remaining = data.duration - elapsed
-
+        val remaining = op.remainingNanos(System.nanoTime())
         if (remaining <= 0) {
-            performTeleport(teleporter, destination)
-            cancelTeleport(teleporter.uniqueId)
+            // Exactly one dispatch per operation, and only while it is still current
+            if (ops.beginTeleport(uuid, op)) performTeleport(teleporter, destination, op)
         } else {
-            val remainingSeconds = ((remaining + 999) / 1000).toInt()
-            if (remainingSeconds != data.lastShownSecond && remainingSeconds > 0) {
-                data.lastShownSecond = remainingSeconds
+            val remainingSeconds = ((remaining + NANOS_PER_SECOND - 1) / NANOS_PER_SECOND).toInt()
+            if (remainingSeconds != op.lastShownSecond) {
+                op.lastShownSecond = remainingSeconds
                 sendCountdownMessage(teleporter, remainingSeconds)
                 playSound(teleporter, countdownSound)
             }
@@ -744,65 +625,103 @@ class YoTPA : JavaPlugin() {
         sendMessage(player, messageManager.getTeleportCountdownMessage(seconds))
     }
 
-    fun cancelTeleport(uuid: UUID) {
-        // Folia: cancel the per-entity scheduled task
-        // Paper: batch task skips entries absent from teleportData automatically
-        if (isFolia) {
-            teleportTasks.remove(uuid)?.let { task -> runCatching { task.cancel() } }
-        }
-        teleportData.remove(uuid)
-        removeCountdownOrigin(uuid)
+    /** Clears the countdown title; only called by the owner of the operation that showed it. */
+    private fun endTitle(player: Player) {
+        // unconditional: titles may have been switched off by /tpareload after this one was shown
+        player.clearTitle()
     }
 
+    /** Movement past the threshold or a world change (player's own thread). */
     fun cancelTeleportDueToMovement(player: Player) {
-        cancelTeleport(player.uniqueId)
+        if (ops.cancelCountdown(player.uniqueId) == null) return
+        endTitle(player)
         sendMessage(player, messageManager.getTeleportCancelledMovement())
         playSound(player, cancelSound)
     }
 
+    /** A teleport we did not start (other plugin, command, portal): ends a countdown, never our own teleport. */
+    fun cancelCountdownOnExternalTeleport(player: Player) {
+        if (ops.cancelCountdown(player.uniqueId) != null) endTitle(player)
+    }
+
     /**
-     * Called when a player disconnects. Cleans up any TPA requests they sent or received
-     * so stale Player references and map entries don't linger until the expiry timer fires.
-     * Note: countdownOrigins is already cleaned by cancelTeleport() called from onPlayerQuit.
+     * Called when a player disconnects: invalidates their operation (late callbacks become no-ops)
+     * and drops session state. Pending requests they sent or received are removed immediately.
      */
     fun cleanupPlayerOnQuit(player: Player) {
         val uuid = player.uniqueId
-        tpaRequests.remove(uuid)
-        tpaRequests.entries.removeIf { it.value.requesterUUID == uuid }
-        cooldowns.remove(uuid)
+        ops.invalidate(uuid)
+        requests.removeInvolving(uuid)
+        // Request cooldown is kept across reconnects (anti-spam); cleanupCaches() drops it once expired.
         playerNameCache.remove(uuid)
-        lastLocations.remove(uuid)
+        history.forget(uuid)
         backCooldowns.remove(uuid)
     }
 
-    private fun performTeleport(teleporter: Player, destination: Player) {
-        // teleporter.location is safe here — always called on teleporter's own region thread
-        // (entity scheduler callback or Paper main thread).
-        lastLocations[teleporter.uniqueId] = teleporter.location.clone()
+    private fun performTeleport(teleporter: Player, destination: Player, op: TeleportOp) {
+        val uuid = teleporter.uniqueId
+        if (!isFolia) {
+            // Paper: synchronous on the main thread. The destination is an online player, so its
+            // chunk is already loaded — no synchronous chunk load here.
+            val success = runCatching { teleporter.teleport(destination) }
+                .onFailure { e -> logger.log(Level.WARNING, "Teleport failed", e) }
+                .getOrDefault(false)
+            finishTeleport(teleporter, destination.name, op, success)
+            if (success) playSound(destination, successSound)
+            return
+        }
 
-        if (isFolia) {
-            // destination may be owned by a completely different Folia region.
-            // Reading destination.location from the teleporter's region thread is a thread violation.
-            // Fix: dispatch to destination's entity scheduler to snapshot the location there,
-            // then launch teleportAsync (which loads chunks and works from any thread).
-            val destName = destination.name   // Player name is immutable — safe from any thread
-            destination.scheduler.run(this, { _ ->
-                val destLocation = destination.location.clone()
-                teleporter.teleportAsync(destLocation).thenAccept { success ->
-                    if (success) {
-                        teleporter.scheduler.run(this, { _ ->
-                            sendMessage(teleporter, messageManager.getTeleportSuccess(destName))
-                            playSound(teleporter, successSound)
-                        }, null)
-                        destination.scheduler.run(this, { _ -> playSound(destination, successSound) }, null)
-                    }
-                }
-            }, null)
-        } else {
-            if (teleporter.teleport(destination)) {
-                sendMessage(teleporter, messageManager.getTeleportSuccess(destination.name))
+        // Folia: the destination may be owned by another region — snapshot its location on ITS
+        // thread, then launch teleportAsync (handles the cross-region move itself).
+        val destName = destination.name   // immutable — safe from any thread
+        val abort = Runnable {
+            // destination retired (left) before its location could be read
+            if (ops.end(uuid, op)) {
+                teleporter.scheduler.run(this, { _ ->
+                    endTitle(teleporter)
+                    sendMessage(teleporter, messageManager.getTeleportCancelledDestinationOffline())
+                }, null)
+            }
+        }
+        val scheduled = destination.scheduler.run(this, { _ ->
+            if (!ops.isCurrent(uuid, op)) return@run   // quit / death / disable while hopping
+            val future = try {
+                teleporter.teleportAsync(destination.location.clone())
+            } catch (e: Exception) {
+                logger.log(Level.WARNING, "Teleport could not start", e)
+                null
+            }
+            if (future == null) {
+                if (ops.end(uuid, op)) teleporter.scheduler.run(this, { _ -> endTitle(teleporter) }, null)
+                return@run
+            }
+            future.whenComplete { success, error ->
+                if (error != null) logger.log(Level.WARNING, "Teleport failed", error)
+                val ok = success == true && error == null
+                if (!running) { ops.end(uuid, op); return@whenComplete }
+                // Outcome (history, feedback) on the teleporter's own thread; null/retired = it left
+                val hop = teleporter.scheduler.run(this, { _ -> finishTeleport(teleporter, destName, op, ok) },
+                    { ops.end(uuid, op) })
+                if (hop == null) ops.end(uuid, op)
+                if (ok) destination.scheduler.run(this, { _ -> playSound(destination, successSound) }, null)
+            }
+        }, abort)
+        if (scheduled == null) abort.run()
+    }
+
+    /** Teleporter's own thread. /back history is published only by a current op that succeeded. */
+    private fun finishTeleport(teleporter: Player, destName: String, op: TeleportOp, success: Boolean) {
+        when (ops.complete(teleporter.uniqueId, op, success, history)) {
+            TeleportOps.Outcome.STALE -> {}   // replaced/invalidated meanwhile: report nothing
+            TeleportOps.Outcome.FAILED -> {
+                endTitle(teleporter)
+                sendMessage(teleporter, messageManager.getTeleportCancelledGeneral())
+                playSound(teleporter, cancelSound)
+            }
+            TeleportOps.Outcome.SUCCEEDED -> {
+                endTitle(teleporter)
+                sendMessage(teleporter, messageManager.getTeleportSuccess(destName))
                 playSound(teleporter, successSound)
-                playSound(destination, successSound)
             }
         }
     }
@@ -814,27 +733,26 @@ class YoTPA : JavaPlugin() {
      * Replaces N per-player scheduled tasks with a single O(active-teleports) loop,
      * keeping scheduler overhead at O(1) regardless of concurrent player count.
      *
-     * Period is driven by settings.countdownInterval rather than a hardcoded 1 tick:
+     * Period is driven by settings.countdownTicks rather than a hardcoded 1 tick:
      * - ULTRA_LIGHT / LIGHT / BALANCED: 20 ticks (1 s)  — no missed second since countdown is time-based
      * - HIGH_PERFORMANCE: 5 ticks (250 ms)               — tighter polling for better responsiveness
      * Polling every 1 tick (50 ms) would waste ~95-98 % of main-thread work for no gain.
      */
     private fun startPaperBatchTask() {
-        val interval = settings.countdownInterval
+        val interval = settings.countdownTicks
         paperBatchTaskId = Bukkit.getScheduler().scheduleSyncRepeatingTask(this, {
-            if (teleportData.isEmpty()) return@scheduleSyncRepeatingTask
+            if (ops.isEmpty()) return@scheduleSyncRepeatingTask
             // ConcurrentHashMap iteration is safe without a snapshot: the iterator uses weak-consistency
-            // semantics and will not throw CME even when cancelTeleport() removes entries mid-loop.
-            val iter = teleportData.entries.iterator()
+            // semantics and will not throw CME even when entries are removed mid-loop.
+            val iter = ops.entries.iterator()
             while (iter.hasNext()) {
-                val (uuid, data) = iter.next()
+                val (uuid, op) = iter.next()
                 val teleporter = Bukkit.getPlayer(uuid)
                 if (teleporter == null || !teleporter.isOnline) {
                     iter.remove()
-                    removeCountdownOrigin(uuid)
                     continue
                 }
-                processCountdown(teleporter, data)
+                if (op.phase == TeleportOp.Phase.COUNTDOWN) processCountdown(teleporter, op)
             }
         }, 1L, interval)
     }
@@ -844,20 +762,21 @@ class YoTPA : JavaPlugin() {
     private fun startMaintenanceTasks() {
         val s = settings
 
-        if (executor != null) {
-            executor!!.scheduleAtFixedRate({
+        val exec = executor
+        if (exec != null) {
+            exec.scheduleAtFixedRate({
                 runCatching { checkExpiredRequests() }
                     .onFailure { e -> logger.log(Level.WARNING, "Error during expiration check", e) }
-            }, s.expirationInterval, s.expirationInterval, TimeUnit.MILLISECONDS)
+            }, s.expirationSeconds, s.expirationSeconds, TimeUnit.SECONDS)
 
-            executor!!.scheduleAtFixedRate({
+            exec.scheduleAtFixedRate({
                 runCatching { cleanupCaches() }
                     .onFailure { e -> logger.log(Level.WARNING, "Error during cache cleanup", e) }
-            }, s.cleanupInterval, s.cleanupInterval, TimeUnit.MILLISECONDS)
+            }, s.cleanupSeconds, s.cleanupSeconds, TimeUnit.SECONDS)
         } else {
             // ULTRA_LIGHT: no executor, use scheduler
-            val expirationTicks = s.expirationInterval / 50
-            val cleanupTicks = s.cleanupInterval / 50
+            val expirationTicks = s.expirationTicks
+            val cleanupTicks = s.cleanupTicks
             if (isFolia) {
                 server.globalRegionScheduler.runAtFixedRate(
                     this,
@@ -875,48 +794,41 @@ class YoTPA : JavaPlugin() {
     }
 
     private fun checkExpiredRequests() {
-        val currentTime = System.currentTimeMillis()
-        val timeoutMillis = requestTimeout * 1000L
-        val expiredTargets = mutableListOf<UUID>()
+        // bypassTimeout is captured at request creation — no Bukkit API call needed here,
+        // making this scan safe to run from an executor thread or Folia global-region thread.
+        if (!running) return   // never schedule onto a disabled plugin
+        val expired = requests.expiredSnapshot(System.nanoTime(), requestTimeout)
+        if (expired.isEmpty()) return
 
-        // bypassTimeout is captured at request creation (main thread) — no Bukkit API call needed here,
-        // making this loop safe to run from an executor thread or Folia global-region thread.
-        tpaRequests.forEach { (targetUuid, request) ->
-            if (!request.bypassTimeout && currentTime - request.timestamp > timeoutMillis) {
-                expiredTargets.add(targetUuid)
-            }
-        }
-
-        if (expiredTargets.isEmpty()) return
-
-        val dispatch: () -> Unit = { processExpiredRequests(expiredTargets) }
+        val dispatch: () -> Unit = { processExpiredRequests(expired) }
         if (isFolia) server.globalRegionScheduler.run(this) { _ -> dispatch() }
         else Bukkit.getScheduler().runTask(this, dispatch)
     }
 
-    private fun processExpiredRequests(expired: List<UUID>) {
-        expired.forEach { targetUuid ->
-            tpaRequests.remove(targetUuid)?.let { request ->
-                Bukkit.getPlayer(targetUuid)?.let { target ->
-                    sendMessage(target, messageManager.getTeleportExpiredReceiver(getPlayerName(request.requesterUUID)))
-                }
-                Bukkit.getPlayer(request.requesterUUID)?.let { requester ->
-                    sendMessage(requester, messageManager.getTeleportExpiredSender(getPlayerName(targetUuid)))
-                }
-                bStats.incrementRequestExpired()
-            }
+    private fun processExpiredRequests(expired: List<TpaRequest>) {
+        // expire() removes only the exact request observed by the sweep: if it was accepted, denied
+        // or replaced meanwhile, this is a no-op and nobody gets a wrong expiry message.
+        expired.forEach { request -> if (requests.expire(request)) notifyExpired(request) }
+    }
+
+    /** Terminal "expired" outcome — called only by whoever won the atomic removal. */
+    private fun notifyExpired(request: TpaRequest) {
+        Bukkit.getPlayer(request.targetUUID)?.let { target ->
+            sendMessage(target, messageManager.getTeleportExpiredReceiver(getPlayerName(request.requesterUUID)))
         }
+        Bukkit.getPlayer(request.requesterUUID)?.let { requester ->
+            sendMessage(requester, messageManager.getTeleportExpiredSender(getPlayerName(request.targetUUID)))
+        }
+        bStats.incrementRequestExpired()
     }
 
     private fun cleanupCaches() {
         // playerNameCache: entries are removed individually in cleanupPlayerOnQuit on every disconnect.
         // Calling Bukkit.getPlayer() here from an executor/global-region thread is not thread-safe,
         // so this scan is intentionally omitted — the cache is already self-cleaning.
-        val currentTime = System.currentTimeMillis()
-        val cooldownExpiry = requestCooldown * 1000L
-        cooldowns.entries.removeIf { currentTime - it.value > cooldownExpiry }
-        val backExpiry = backCooldown * 1000L
-        backCooldowns.entries.removeIf { currentTime - it.value > backExpiry }
+        val now = System.nanoTime()
+        cooldowns.entries.removeIf { cooldownRemainingSeconds(it.value, now, requestCooldown) == 0L }
+        backCooldowns.entries.removeIf { cooldownRemainingSeconds(it.value, now, backCooldown) == 0L }
     }
 
     // ─── Internal helpers ─────────────────────────────────────────────────────
@@ -928,13 +840,11 @@ class YoTPA : JavaPlugin() {
     }
 
     private fun clearAllData() {
-        teleportTasks.clear()
-        teleportData.clear()
-        tpaRequests.clear()
+        ops.clear()   // any late teleport callback now finds itself stale
+        requests.clear()
         cooldowns.clear()
         playerNameCache.clear()
-        countdownOrigins.clear()
-        lastLocations.clear()
+        history.clear()
         backCooldowns.clear()
     }
 
@@ -944,20 +854,21 @@ class YoTPA : JavaPlugin() {
             return false
         }
 
-        if (!requester.hasPermission("yotpa.bypass.cooldown") && isOnCooldown(requester)) {
-            // Guard against TOCTOU: cleanupCaches() may concurrently remove the entry between
-            // isOnCooldown() and the read below, yielding lastCooldown = 0 and a huge negative remaining.
-            val lastCooldown = cooldowns[requester.uniqueId] ?: 0L
-            val remaining = ((lastCooldown + requestCooldown * 1000L) - System.currentTimeMillis()) / 1000
-            if (remaining > 0) sendMessage(requester, messageManager.getCooldown(remaining))
-            return false
+        if (!requester.hasPermission("yotpa.bypass.cooldown")) {
+            // One map read decides both "blocked?" and the shown wait — no check-then-read race,
+            // and the ceiling means a blocked request always shows at least 1 second.
+            val remaining = cooldownRemainingSeconds(cooldowns[requester.uniqueId], System.nanoTime(), requestCooldown)
+            if (remaining > 0) {
+                sendMessage(requester, messageManager.getCooldown(remaining))
+                return false
+            }
         }
 
         return true
     }
 
-    // Bukkit.getPlayer(String) already matches case-insensitively — no manual O(n) scan needed
-    private fun getPlayerByName(name: String): Player? = Bukkit.getPlayer(name)
+    // Exact (case-insensitive) name only — Bukkit.getPlayer(String) prefix-matches "Ste" to "Steve"
+    private fun getPlayerByName(name: String): Player? = Bukkit.getPlayerExact(name)
 
     private fun getPlayerName(uuid: UUID): String {
         playerNameCache[uuid]?.let { return it }
@@ -968,92 +879,81 @@ class YoTPA : JavaPlugin() {
         return name
     }
 
+    // Single-request model: a newer request silently replaces the target's pending one (identity-safe:
+    // the replaced request can no longer be accepted, denied or expired).
     private fun storeRequest(requester: Player, target: Player, isHereRequest: Boolean) {
-        tpaRequests[target.uniqueId] = TpaRequest(
-            requesterUUID = requester.uniqueId,
-            targetUUID = target.uniqueId,
-            timestamp = System.currentTimeMillis(),
-            isHereRequest = isHereRequest,
-            bypassTimeout = requester.hasPermission("yotpa.bypass.timeout")
+        requests.put(
+            TpaRequest(
+                requesterUUID = requester.uniqueId,
+                targetUUID = target.uniqueId,
+                createdNanos = System.nanoTime(),
+                isHereRequest = isHereRequest,
+                bypassTimeout = requester.hasPermission("yotpa.bypass.timeout")
+            )
         )
     }
 
     private fun updateCooldown(player: Player) {
         if (!player.hasPermission("yotpa.bypass.cooldown")) {
-            cooldowns[player.uniqueId] = System.currentTimeMillis()
+            cooldowns[player.uniqueId] = System.nanoTime()
         }
-    }
-
-    private fun isOnCooldown(player: Player): Boolean {
-        val lastRequest = cooldowns[player.uniqueId] ?: return false
-        return System.currentTimeMillis() - lastRequest < requestCooldown * 1000L
     }
 
     // ─── Config loading ───────────────────────────────────────────────────────
+    // config.yml is read into a fresh YamlConfiguration (never the shared, mutable JavaPlugin
+    // config) and checked by parseConfig(), shared by startup and /tpareload. The admin's file
+    // is never rewritten.
 
-    // Parses values from the already-loaded config object — call reloadConfig() explicitly before this.
-    private fun loadConfig() {
-        requestTimeout = config.getInt("request-timeout", 60)
-        requestCooldown = config.getInt("request-cooldown", 30)
-        teleportDelay = config.getInt("teleport-delay", 5)
-        backCooldown = config.getInt("back-cooldown", 30)
-        soundsEnabled = config.getBoolean("features.sounds", true)
-        titlesEnabled = config.getBoolean("features.titles", true)
-        loadSounds()
+    /** Reads and validates config.yml without publishing anything; throws on unreadable/invalid YAML. */
+    private fun stageConfig(): ConfigCheck {
+        val yaml = YamlConfiguration().apply { load(File(dataFolder, "config.yml")) }
+        val check = parseConfig { key -> if (yaml.contains(key, true)) yaml.get(key) else null }
+        val soundWarnings = with(check.config) {
+            listOf("countdown" to countdownSound, "success" to successSound, "cancel" to cancelSound, "request" to requestSound)
+        }.mapNotNull { (key, name) -> soundWarning(key, name) }
+        return ConfigCheck(check.config, check.errors, check.warnings + soundWarnings)
     }
 
-    private fun loadSounds() {
-        runCatching {
-            countdownSoundKey = parseSoundKey(
-                config.getString("sounds.countdown") ?: "block.note_block.pling",
-                NamespacedKey.minecraft("block.note_block.pling")
-            )
-            successSoundKey = parseSoundKey(
-                config.getString("sounds.success") ?: "entity.enderman.teleport",
-                NamespacedKey.minecraft("entity.enderman.teleport")
-            )
-            cancelSoundKey = parseSoundKey(
-                config.getString("sounds.cancel") ?: "entity.villager.no",
-                NamespacedKey.minecraft("entity.villager.no")
-            )
-            requestSoundKey = parseSoundKey(
-                config.getString("sounds.request") ?: "entity.experience_orb.pickup",
-                NamespacedKey.minecraft("entity.experience_orb.pickup")
-            )
-        }.onFailure { e ->
-            logger.log(Level.WARNING, "Error loading sounds from config, using defaults", e)
-            setDefaultSounds()
+    /**
+     * Startup: same validation as /tpareload. Invalid values fall back to their documented
+     * defaults (logged as SEVERE) so the server still starts predictably.
+     */
+    private fun loadStartupConfig() {
+        val check = try {
+            stageConfig()
+        } catch (e: Exception) {
+            logger.log(Level.SEVERE, "config.yml could not be read — using built-in defaults until it is fixed (file not modified)", e)
+            ConfigCheck(PluginConfig(), emptyList(), emptyList())
         }
-
-        // Resolve and cache Sound objects once per config load.
-        // playSound() receives Sound? directly — zero registry lookups at runtime.
-        countdownSound = Registry.SOUNDS.get(countdownSoundKey)
-        successSound = Registry.SOUNDS.get(successSoundKey)
-        cancelSound = Registry.SOUNDS.get(cancelSoundKey)
-        requestSound = Registry.SOUNDS.get(requestSoundKey)
+        check.errors.forEach { logger.severe("config.yml: $it — using the default for this value") }
+        check.warnings.forEach { logger.warning("config.yml: $it") }
+        publishConfig(check.config)
     }
 
-    private fun parseSoundKey(soundName: String, default: NamespacedKey): NamespacedKey {
-        return runCatching {
-            val key = if (soundName.contains(".")) {
-                // lowercase here too — "Block.Note_Block.Pling" would otherwise throw
-                // inside NamespacedKey.minecraft and silently fall back to the default
-                NamespacedKey.minecraft(soundName.lowercase())
-            } else {
-                NamespacedKey.minecraft(soundName.lowercase().replace("_", "."))
-            }
-            if (Registry.SOUNDS.get(key) != null) key
-            else {
-                logger.fine("Sound '$soundName' not found in registry, using default"); default
-            }
-        }.getOrElse { logger.fine("Invalid sound name: $soundName, using default"); default }
+    /** Resolves sounds once and swaps in the complete snapshot in one volatile write. */
+    private fun publishConfig(cfg: PluginConfig) {
+        val d = PluginConfig()
+        live = Live(
+            cfg,
+            resolveSound(cfg.countdownSound, d.countdownSound),
+            resolveSound(cfg.successSound, d.successSound),
+            resolveSound(cfg.cancelSound, d.cancelSound),
+            resolveSound(cfg.requestSound, d.requestSound),
+        )
     }
 
-    private fun setDefaultSounds() {
-        countdownSoundKey = NamespacedKey.minecraft("block.note_block.pling")
-        successSoundKey = NamespacedKey.minecraft("entity.enderman.teleport")
-        cancelSoundKey = NamespacedKey.minecraft("entity.villager.no")
-        requestSoundKey = NamespacedKey.minecraft("entity.experience_orb.pickup")
+    // Accepts dotted ("block.note_block.pling") and enum-ish ("BLOCK_NOTE_BLOCK_PLING") names
+    private fun soundKey(name: String): NamespacedKey? = runCatching {
+        NamespacedKey.minecraft(if ('.' in name) name.lowercase() else name.lowercase().replace('_', '.'))
+    }.getOrNull()
+
+    /** Unknown or malformed names fall back to the default sound. */
+    private fun resolveSound(name: String, default: String): Sound? =
+        soundKey(name)?.let { Registry.SOUNDS.get(it) } ?: soundKey(default)?.let { Registry.SOUNDS.get(it) }
+
+    private fun soundWarning(key: String, name: String): String? {
+        val parsed = soundKey(name) ?: return "Sound '$key' ($name) has invalid format, will use default"
+        return if (Registry.SOUNDS.get(parsed) == null) "Sound '$key' ($name) not found in registry, will use default" else null
     }
 
     // ─── Sound & messaging ────────────────────────────────────────────────────
@@ -1073,78 +973,6 @@ class YoTPA : JavaPlugin() {
         }
     }
 
-    // ─── Config validation ────────────────────────────────────────────────────
-
-    private data class ValidationResult(val isValid: Boolean, val errors: List<String>, val warnings: List<String>)
-
-    private fun validateSoundConfig(key: String, soundName: String, warnings: MutableList<String>) {
-        if (soundName.isEmpty()) {
-            warnings.add("Sound '$key' is not set, using default"); return
-        }
-        val testKey = runCatching {
-            if (soundName.contains(".")) NamespacedKey.minecraft(soundName.lowercase())
-            else NamespacedKey.minecraft(soundName.lowercase().replace("_", "."))
-        }.getOrNull()
-
-        when {
-            testKey == null -> warnings.add("Sound '$key' ($soundName) has invalid format")
-            Registry.SOUNDS.get(testKey) == null -> warnings.add("Sound '$key' ($soundName) not found in registry, will use default")
-        }
-    }
-
-    private fun validateConfig(): ValidationResult {
-        val errors = mutableListOf<String>()
-        val warnings = mutableListOf<String>()
-
-        try {
-            val timeout = config.getInt("request-timeout", -1)
-            when {
-                timeout < 0 -> errors.add("request-timeout is missing or invalid")
-                timeout < 10 -> warnings.add("request-timeout ($timeout) is very low, recommended: 30-120")
-                timeout > 300 -> warnings.add("request-timeout ($timeout) is very high, recommended: 30-120")
-            }
-
-            val cooldown = config.getInt("request-cooldown", -1)
-            when {
-                cooldown < 0 -> errors.add("request-cooldown is missing or invalid")
-                cooldown < 5 -> warnings.add("request-cooldown ($cooldown) is very low, recommended: 15-60")
-                cooldown > 180 -> warnings.add("request-cooldown ($cooldown) is very high, recommended: 15-60")
-            }
-
-            val delay = config.getInt("teleport-delay", -1)
-            when {
-                delay < 0 -> errors.add("teleport-delay is missing or invalid")
-                delay < 1 -> errors.add("teleport-delay must be at least 1 second")
-                delay > 30 -> warnings.add("teleport-delay ($delay) is very high, recommended: 3-10")
-            }
-
-            val backCd = config.getInt("back-cooldown", -1)
-            when {
-                backCd < 0 -> errors.add("back-cooldown is missing or invalid (use 0 to disable)")
-                backCd > 300 -> warnings.add("back-cooldown ($backCd) is very high, recommended: 0-60")
-            }
-
-            val mode = config.getString("performance.mode", "") ?: ""
-            if (mode.isNotEmpty()) {
-                runCatching { PerformanceMode.valueOf(mode.uppercase()) }
-                    .onFailure { errors.add("Invalid performance.mode: '$mode'. Valid: AUTO, ULTRA_LIGHT, LIGHT, BALANCED, HIGH_PERFORMANCE") }
-            }
-
-            listOf("countdown", "success", "cancel", "request").forEach { key ->
-                validateSoundConfig(key, config.getString("sounds.$key", "") ?: "", warnings)
-            }
-
-            listOf("statistics", "bstats", "titles", "sounds").forEach { feature ->
-                if (!config.contains("features.$feature")) warnings.add("Feature setting 'features.$feature' is missing, using default")
-            }
-        } catch (e: Exception) {
-            errors.add("Critical error reading config: ${e.message}")
-            logger.log(Level.SEVERE, "Error validating config", e)
-        }
-
-        return ValidationResult(errors.isEmpty(), errors, warnings)
-    }
-
     // ─── Utility ─────────────────────────────────────────────────────────────
 
     private fun getMaxMemoryMB(): Long = Runtime.getRuntime().maxMemory() / 1024 / 1024
@@ -1157,10 +985,10 @@ class YoTPA : JavaPlugin() {
     }
 
     private fun getOptimizationLevel(): String = when (detectedMode) {
-        PerformanceMode.ULTRA_LIGHT -> "Maximum (For 512 MB RAM)"
-        PerformanceMode.LIGHT -> "High (For 1-2 GB RAM)"
-        PerformanceMode.BALANCED -> "Moderate (For 2-4 GB RAM)"
-        PerformanceMode.HIGH_PERFORMANCE -> "Minimal (For 4+ GB RAM)"
+        PerformanceMode.ULTRA_LIGHT -> "Maximum (max heap <= 768 MB)"
+        PerformanceMode.LIGHT -> "High (max heap <= 1.5 GB)"
+        PerformanceMode.BALANCED -> "Moderate (max heap <= 3 GB)"
+        PerformanceMode.HIGH_PERFORMANCE -> "Minimal (max heap > 3 GB)"
         else -> "Auto"
     }
 }

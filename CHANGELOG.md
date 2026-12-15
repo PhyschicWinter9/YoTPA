@@ -5,6 +5,18 @@ All notable changes to YoTPA will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **`/tpa` and `/tpahere` need the full player name** — names are matched exactly (case-insensitive)
+  instead of by prefix, so `/tpa Ste` no longer reaches `Steve`. Prevents a request going to the
+  wrong player when several names share a prefix.
+- **Teleports by other plugins now cancel a running countdown** — any teleport during the countdown
+  (including other plugins' `PLUGIN`-cause teleports and YoTPA's own `/back`) cancels it; only end
+  gateways are ignored. Previously `PLUGIN`-cause teleports were ignored.
+- **Request cooldown survives a reconnect** — leaving and rejoining no longer resets the `/tpa`
+  cooldown (closes a relog bypass). The `/back` cooldown and `/back` location are still cleared on quit.
+
 ---
 
 ## [1.6.2] - 2026-09-17

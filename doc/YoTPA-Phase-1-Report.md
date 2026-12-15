@@ -1,0 +1,250 @@
+# YoTPA Phase 1: Stability & Critical Fixes Report
+
+**Overall status: `PARTIAL — implementation complete, runtime verification blocked`**
+
+Every finding has one final disposition, and all deterministic gates pass. Live Paper/Folia,
+Mineflayer, LuckPerms and stress verification were deferred by the user (DEBT-01…05). GitHub
+Actions runs were not possible without a push (DEBT-06). Because those gates are mandatory, this
+is **not** FULLY VERIFIED.
+
+Spec: `doc/prompt/YoTPA-Phase-1-Stability-and-Critical-Fixes.md`. All changes are uncommitted on
+`dev/stability`.
+
+---
+
+## 1. Baseline, scope and method
+
+| Item | Value |
+|---|---|
+| Branch / HEAD | `dev/stability` @ `55d67dbb4ad57f7546a594fc1dacccf4757fb297` (unchanged, nothing committed) |
+| Plugin version | 1.6.2 (`VersionConfig.PLUGIN_VERSION`, not bumped) |
+| Preserved initial state | 22 untracked `.claude/skills/*` folders left untouched; `doc/` (user's) kept; report added at `doc/YoTPA-Phase-1-Report.md` |
+| Toolchain | Gradle 8.13 on JDK 21.0.8.9 via process-local `JAVA_HOME`; Kotlin 2.3.0 compiles with the JDK 25 toolchain; `jvmTarget` 21 |
+| Baseline build (before edits) | `clean build` OK; JAR 1,908,230 B, class major 65, no `net/kyori`, 19 relocated bStats entries |
+| Final build (after edits) | see §7, a new run rather than a reuse of the baseline |
+
+**Skills actually used:** `ponytail` (FULL, all session); `folia-safety-audit` (01C threading
+rules). Superpowers TDD, systematic-debugging and verification-before-completion were followed as
+practice (RED → GREEN for every new test family; a real root-cause pass on the one tooling
+incident, §9). They were not separately invoked as tools in this context window. `kotlin-tooling-*`
+was not used, as instructed.
+
+**Review:** an independent read-only built-in agent reviewed the uncommitted diff in place. §8
+gives its results and what was done about them.
+
+---
+
+## 2. Work packages
+
+| WP | Result | Findings | Main changes | Evidence |
+|---|---|---|---|---|
+| 01A Regression foundation | PASS (live run blocked) | F-31–F-35 | `bot-test/runner.js` (pass/fail/skip, `exitCodeFor`), `index.js` hard assertions + `finally` cleanup, stress correctness gates, `buildVersion()` from `build.gradle.kts`, fixed npm scripts, JUnit 5 test task, CI runs tests + offline runner tests | RUN-01…07 (7/7), M6 mutation killed by 4 tests |
+| 01B Request lifecycle & timing | PASS | F-01–F-03, F-15–F-17, F-19 | `Requests.kt` (`RequestBook.take` → None/Live/Expired, exact-instance `expire`), `Settings.kt` (explicit-unit `PerformanceSettings`), `System.nanoTime()` everywhere, ceiling cooldowns, request cooldown survives reconnect | REQ-01…06, CD-01/02, SET-01/02; M1 killed |
+| 01C Teleport transaction safety | PASS (Folia/Paper live blocked) | F-04–F-06, F-12, F-13, F-18, F-20 | `Teleports.kt` (`TeleportOp` COUNTDOWN→TELEPORTING single dispatch; `TeleportOps` ownership; `BackHistory` in-flight guard). Folia null/retired handling, death/quit invalidate, title lifecycle, `/back` via `teleportAsync` | OP-01…08, BACK-01…04; M2, M2b, M3 killed |
+| 01D Config, reload, messages | PASS | F-07–F-09, F-14, F-21, F-22 | `Config.kt` (`parseConfig` typed+bounded, shared by startup and reload; `ReloadGate`). `MessageManager` stage/publish snapshot; `renderMessage` escapes placeholder values in a single pass; the mode is never half-applied on reload | CFG-01…07, RLD-01/02, MSG-01…06; M4, M5 killed |
+| 01E Stats, telemetry, update, shutdown | PASS (runtime blocked) | F-10, F-11, F-23–F-28, F-30 | `Stats.kt` (`TpaStats` calendar-day rollover, SemVer `isNewerVersion`). `Metrics` only if `features.bstats`; `features.statistics` gates counting, `/tpastats` and request charts. `UpdateChecker` stopped flag + delivery recheck. Non-blocking, partial-init-safe `onDisable` | VER-01…04, STAT-01…03 (RED shown against the old logic) |
+| 01F Lookup, CI/release, docs | PASS | F-29, F-36–F-39, F-42 | `getPlayerExact`. `release.yml` inputs via `env:` + strict regex. Only `plugin.yml` is expanded. Actions pinned to SHAs. README / CLAUDE.md / config / messages wording corrected | Local hostile-tag test (9 cases); F-37 scratch builds (old fails, new passes) |
+| 01G Repository hygiene | PARTIAL by design | F-40, F-41 | Inventory + manifest (§6); ignore rules `.kotlin/`, `run/`. **Nothing untracked or deleted** | `git check-ignore -v` |
+
+---
+
+## 3. Findings register: final dispositions (42)
+
+Legend: FV = FIXED_VERIFIED, FRU = FIXED_RUNTIME_UNVERIFIED, PF = PARTIALLY_FIXED,
+AL = ACCEPTED_LIMITATION, DEF = DEFERRED.
+
+| ID | Disp. | Root cause → change | Tests / evidence | Remaining risk / debt |
+|---|---|---|---|---|
+| F-01 | FV | Tick values were passed to `TimeUnit.MILLISECONDS` / divided by 50. Now explicit `expirationSeconds`/`cleanupSeconds` (executor uses `SECONDS`) and `*Ticks` getters for schedulers | SET-01 | Call sites reviewed statically |
+| F-02 | FV | The sweep removed by key. Now `expire(exactRequest)` = `remove(key, instance)` | REQ-01, REQ-02, M1 | — |
+| F-03 | FV | Accept didn't check expiry. `take()` returns `Expired` → expiry outcome; valid through exactly the timeout | REQ-03, REQ-04, REQ-05 | — |
+| F-04 | FRU | The countdown entry was removed while a Folia future was pending. `TeleportOp` stays current through TELEPORTING; single `claimDispatch`; `complete` only on the exact op | OP-01–04, M2, M2b | DEBT-03 |
+| F-05 | FRU | No guard for concurrent `/back`. `BackHistory.tryBegin` per-attempt token; refusal while a TPA is TELEPORTING | BACK-01, BACK-04, BACK-05, M7 | DEBT-02/03 |
+| F-06 | FRU | The origin was published before the teleport result. `complete()` publishes only a current, successful op | OP-05–07, M3 | DEBT-02/03 |
+| F-07 | FV | Raw `/tpa` argument parsed as MiniMessage. Values are tag-escaped in a single pass; admin templates (incl. tag args) untouched | MSG-01–06, M5 | — |
+| F-08 | FRU | Startup skipped validation; bad types were silently coerced. `parseConfig` (whole numbers in any YAML form, bounds max 86,400 s / delay 3,600 s) at startup; invalid fields → default + SEVERE log | CFG-01–08, M8 | Startup log not observed live (DEBT-02) |
+| F-09 | FRU | Reload published before validating; messages swallowed errors. `ReloadGate` stage → validate → publish config + messages together; concurrent reload refused | RLD-01/02, M4 | DEBT-02 |
+| F-10 | FRU | `Metrics` was always built. Now built only when `features.bstats` at enable; `Metrics.shutdown()` on disable; restart-required documented | Static + build | DEBT-02 |
+| F-11 | FRU | Toggle ignored. Gates increments (live), `/tpastats` (new key `commands.tpastats.disabled`), request charts (registered at enable) | Static + resource check | DEBT-02 |
+| F-12 | FRU | Null task / retired callbacks ignored. Null registration and retired callback `end` the op; the stale guard cancels the task | OP-02/04 (logic) | DEBT-03 |
+| F-13 | FRU | Death didn't cancel. `handleDeath` → `invalidate` + clear title + save death spot | OP-05 | DEBT-02 |
+| F-14 | FRU | Reload re-resolved the mode with an old executor/tasks. The running mode is fixed at enable; reload only reports "restart recommended" | Code review | DEBT-02 |
+| F-15 | FRU | Cooldown cleared on quit. The request cooldown is kept (bounded by `cleanupCaches`); back cooldown + history stay session-local | REQ-06 | Reconnect not exercised live (DEBT-01/02) |
+| F-16 | PF | Replacement races fixed (identity). Notifying the displaced requester is a product/UX decision. The single-request model is kept intentionally | REQ-01/02 | Needs a product decision + new message key |
+| F-17 | FV | Floor division → 0 s silent. Ceiling + single map read | CD-01 | — |
+| F-18 | FRU | Fixed 6 s title, never cleared. Title stay = delay; cleared on every terminal outcome | Code review | Visual check needs a client (DEBT-02) |
+| F-19 | FV | Wall clock. `System.nanoTime()` with wrap-safe subtraction | CD-02, OP-08 | — |
+| F-20 | FRU | `/back` now uses `teleportAsync` on both platforms. TPA keeps sync Paper `teleport(destination)`: the destination is an online player, so its chunk is loaded | Code review | Not measured (DEBT-05) |
+| F-21 | DEF | README documents `/tpareload` as in-game; enabling console is a contract decision | — | Product decision |
+| F-22 | FV | `UpdateChecker` read `plugin.config`. Now reads a `soundsEnabled` lambda over the published snapshot; no mutable-config reads remain | `grep` (0 hits) | — |
+| F-23 | FV | Suffixes parsed to 0. SemVer precedence; malformed is never newer | VER-01–04 (RED on old) | — |
+| F-24 | FRU | No disable guard; streams unclosed; IOException only. `stopped` flag before/after HTTP, `use{}`, broad catch, delivery-time online+permission recheck (on owner thread on Folia), startup sets `notifiedVersion` | Static | DEBT-02/03 |
+| F-25 | AL | Counters are in-memory by spec (no persistence). Label changed to "Since Restart" (key `all-time` kept); documented | Resource check | — |
+| F-26 | FV | Fixed 1,728,000-tick repeat. Lazy calendar-date rollover with an injectable clock | STAT-01/02 (RED on old) | — |
+| F-27 | AL | `success_rate` ID kept for chart continuity; documented as acceptance (accepted/sent) in code and CLAUDE.md | STAT-03 | External chart name stays legacy |
+| F-28 | FV | "RAM" wording → max JVM heap / heap headroom with real thresholds in messages, `/tpainfo`, config, README | Resource check | — |
+| F-30 | FRU | Up to 10 s blocking wait; lateinit assumed. `shutdownNow` + 1 s await (interrupt preserved), `isInitialized` guards, `running` flag stops sweep scheduling and late `/back` cooldown writes; `ops.clear()` makes late callbacks stale | Static | DEBT-02 |
+| F-29 | FRU | `getPlayer(String)` prefix match → `getPlayerExact` | Static | DEBT-01 |
+| F-31 | FV | Exit code ignored failures. `exitCodeFor` (fail / stress gate / crash → 1); `finally` disconnect | RUN-01–06, M6 | Live suite run blocked (DEBT-01) |
+| F-32 | FRU | Scenarios only logged. Every scenario now hard-asserts (messages, dimension, distance); stress gates set `ok` | `node --check` | DEBT-01/02 |
+| F-33 | FV | npm scripts pointed at nonexistent `scenarios/*.js`. Replaced with real entry points | File existence | — |
+| F-34 | FV | Hard-coded 1.6.1. Expected version is read from `build.gradle.kts` (config fallback 1.6.2) | RUN-07 | — |
+| F-35 | FRU | No behavioral gate. CI `build` runs JUnit (46 tests) + offline runner tests | Local run | Workflow not executed on Actions (DEBT-06) |
+| F-36 | FRU | `${{ inputs.tag }}` interpolated into shell. Inputs now arrive via `env:`; strict `^v[0-9]+\.[0-9]+\.[0-9]+$` | 9 hostile inputs locally; 0 `${{ }}` in `run:` | DEBT-06 |
+| F-37 | FV | `messages.yml` was Groovy-expanded. Only `plugin.yml` is expanded; CI guard narrowed | Scratch build: old config fails on `$cost`, new passes and copies it verbatim | — |
+| F-38 | FRU | Mutable tags. All third-party actions pinned to commit SHAs resolved via `git ls-remote` (annotated `gradle/actions` v4 dereferenced) | Static | DEBT-06; pins need periodic bumps |
+| F-39 | DEF | `runServer` 1.21 vs compile 1.21.11: compile floor is deliberate; changing the dev server would download a new server JAR (out of authorization) | — | Revisit with DEBT-02 |
+| F-40 | DEF | Tracked `run/` (142 files, ~183 MB) and `screenshot/` (~334 MB). Manifest in §6; untracking needs explicit approval | Inventory | Repo size unchanged |
+| F-41 | DEF | Ignore rules don't untrack. `.kotlin/`, `run/` rules added; `git rm --cached` set listed in §6 awaiting approval | `git check-ignore` | Same |
+| F-42 | FV | README badges (Paper 1.21.11+, Kotlin 2.3.0), removed nonexistent `/tpacancel` and `/tpatoggle` and the unsupported 500+ / % claims, real permissions and thresholds; CLAUDE.md architecture refreshed | Static | — |
+
+**Totals:** FIXED_VERIFIED 15 (F-01, 02, 03, 07, 17, 19, 22, 23, 26, 28, 31, 33, 34, 37, 42) ·
+FIXED_RUNTIME_UNVERIFIED 20 (F-04, 05, 06, 08, 09, 10, 11, 12, 13, 14, 15, 18, 20, 24, 29, 30, 32,
+35, 36, 38) · PARTIALLY_FIXED 1 (F-16) · ACCEPTED_LIMITATION 2 (F-25, 27) · DEFERRED 4 (F-21, 39,
+40, 41) · OPEN 0 · ALREADY_FIXED 0 · FALSE_POSITIVE 0 · BLOCKED 0 → **15 + 20 + 1 + 2 + 4 = 42**.
+Per package: 01A 5 · 01B 7 · 01C 7 · 01D 6 · 01E 9 · 01F 6 · 01G 2 = 42.
+
+No accepted limitation weakens a mandatory safety invariant. F-25 and F-27 are labelling and
+continuity decisions about in-memory counters.
+
+---
+
+## 4. Verification debt register
+
+| ID | Related findings | Missing verification / reason | Needed environment / action | Risk | Blocks FULLY VERIFIED |
+|---|---|---|---|---|---|
+| DEBT-01 | F-15, F-29, F-31, F-32 | Mineflayer suite not run (`bun install` deferred) | `bun install` in `bot-test/`, `online-mode=false` test server | Scenario assertions themselves unexercised | Yes |
+| DEBT-02 | F-05, F-06, F-08–F-11, F-13–F-15, F-18, F-20, F-24, F-30 | No live Paper run of the new teleport/back/reload/stats/shutdown wiring | Paper 1.21.x (and 26.x) test server, one full tpa → accept → countdown → teleport → /back cycle, `/tpareload` valid + invalid, toggles | Wiring bugs only visible at runtime | Yes |
+| DEBT-03 | F-04, F-05, F-06, F-12, F-24 | No Folia cross-region run | Folia 1.21.x with players in distinct regions | Region-ownership violations / races | Yes |
+| DEBT-04 | F-32 (permission scenarios) | LuckPerms not installed | LuckPerms on the test server | Bypass scenarios unexercised | Yes |
+| DEBT-05 | F-20, F-32 | No stress / benchmark run | Live server + `--stress` | Performance unmeasured | Yes |
+| DEBT-06 *(new)* | F-35, F-36, F-38 | CI/release workflows not executed on GitHub Actions (push/tag not authorized) | Push the branch; check the `ci.yml` run; release dry run on a fork or test tag | YAML/pin errors only surface on Actions | Yes |
+
+---
+
+## 5. Compatibility matrix
+
+No new runtime results were produced in Phase 1. The historical rows are unchanged from
+CLAUDE.md §4.
+
+| Platform | Java | Phase 1 test type | Result | Notes |
+|---|---|---|---|---|
+| Paper 1.21.x | 21 | Compile against paper-api 1.21.11 + JUnit core tests | Build ✅, tests 46/46 ✅ | Live: historical bot-suite pass (v1.6.0 era) only; Phase 1 wiring unverified (DEBT-02) |
+| Paper 26.1 / 26.2 | 25 | none | — | Assumed (unchanged) |
+| Paper 26.3 alpha | 25 | none in Phase 1 | — | Historical boots-clean pass (2026-09-17) predates these changes |
+| Folia 1.21.x | 21 | none | — | Partially tested historically; DEBT-03 |
+| Folia 26.x | — | — | N/A yet | No build to test (historical note) |
+| Spigot | — | — | Not supported | Paper-only APIs |
+
+Artifact: Java 21 bytecode (major 65), `api-version: 1.21`, `folia-supported: true`, same floors.
+
+---
+
+## 6. Cleanup manifest (approval required; nothing was untracked)
+
+Ignore rules added: `.kotlin/`, `run/`. Ignore rules **do not untrack**; the paths below are
+still tracked and still count toward the repository size.
+
+| Path | Tracked size | Regenerable? | Referenced by | Security notes (values not reproduced) | Proposal |
+|---|---|---|---|---|---|
+| `run/` (142 files) | ~182.7 MB | Yes: `./gradlew runServer` recreates server, libraries, cache, worlds | CLAUDE.md §7 (`runServer`) | `server.properties`: rcon/proxy secrets empty, `online-mode=true`; ops/whitelist/bans/usercache have 0 entries; `latest.log` has no IPv4 tokens; Paper-global velocity secret empty | `git rm -r --cached run/` (keep local copy) |
+| `screenshot/` (11 files: 5 mp4, 5 gif, 1 png) | ~334.4 MB | No (recorded media) | README embeds the GIFs | none | Keep `yotpa.png`; move media to GitHub Release assets or Git LFS, then update README links |
+| `.claude/settings.local.json` | small | Per machine | `.gitignore` already lists it | Machine-local permission allowlist; no token-like strings found | `git rm --cached` (keep local) |
+| `bot-test/config.js` | small | Yes (template-able) | `.gitignore` lists it; harness imports it | Host/port only, no credentials | Add a `config.example.js`, then `git rm --cached` |
+| `.idea/` (15 files) | ~46 KB | Yes (IDE) | `.gitignore` lists it | `discord.xml` presence plugin | `git rm -r --cached .idea/` |
+| `.gradle/vcs-1/gc.properties` | 0 B | Yes | `.gitignore` lists `.gradle/` | none | `git rm --cached` |
+| `.vscode/settings.json` | 122 B | Yes | — | none | Optional, owner's choice |
+
+History is **not** reduced by untracking. Shrinking the clone would need a history rewrite, which
+is out of scope and not proposed.
+
+---
+
+## 7. Commands, counts and final state
+
+| Check | Command | Result |
+|---|---|---|
+| Kotlin tests | `JAVA_HOME=<jdk21> ./gradlew clean build` | exit 0, BUILD SUCCESSFUL, **46 tests, 0 failed, 0 skipped** (Config 10, MessageFormat 6, Requests 8, Settings 2, StatsAndVersion 7, Teleports 13); 0 compiler warnings |
+| Offline harness | `node --test bot-test/test/runner.test.js` | **7 pass, 0 fail** |
+| JS syntax | `node --check` on all `bot-test/*.js` | OK |
+| Mutations (scratch copy) | `scratchpad/mutate.sh` | Baseline pass. **All 9 killed**: M1 unconditional expiry, M2 no ownership guard, M2b no dispatch guard, M3 premature history, M4 invalid config published, M5 parsed placeholders, M6 runner exit code forced 0, M7 `/back` token ignored, M8 Int-only parsing. Repo untouched |
+| F-37 negative control | scratch `processResources` | Old config: exit 1 "Missing property (cost)"; new config: exit 0, `$cost` copied verbatim |
+| Release tag gate | local bash with 9 inputs | Only `v1.6.2`, `v10.0.33` accepted |
+| Artifact | `jar tf` / `javap` | `YoTPA-1.6.2.jar` 1,947,334 B (+39.1 KB vs baseline); major 65; `net/kyori` 0; unrelocated `org/bstats` 0; relocated bStats 19; test classes 0; `plugin.yml` version 1.6.2 / api 1.21 / folia-supported true |
+| Live integration / stress | — | **Blocked** (DEBT-01…05), not run |
+
+**Changed files**
+- Production: `YoTPA.kt`, `MessageManager.kt`, `PlayerMoveListener.kt`, `UpdateChecker.kt`,
+  `bStatsTPA.kt`, new `Requests.kt`, `Teleports.kt`, `Settings.kt`, `Config.kt`, `Stats.kt`;
+  resources `config.yml` (comments), `messages.yml` (1 new key, 4 wording changes).
+- Tests: 6 Kotlin test files (46 tests), `bot-test/runner.js`, `bot-test/test/runner.test.js`,
+  harness `index.js`, `stress.js`, `version-check.js`, `config.js`, `package.json`.
+- Build/CI: `build.gradle.kts` (test deps, plugin.yml-only expansion), `ci.yml`, `release.yml`.
+- Docs: `README.md`, `CLAUDE.md`, `.gitignore`, this report.
+
+Contracts preserved: commands/aliases and `plugin.yml` untouched. Same permission nodes and
+defaults, config keys, message keys (one added) and `{placeholder}` syntax. Same TPA direction,
+single incoming request, session-local single-use `/back`, 4 modes + AUTO, API floor, Java 21
+bytecode, Adventure compileOnly, bStats relocation and chart IDs.
+
+Final `git status`: 18 modified tracked files, 9 untracked paths (5 new Kotlin sources,
+`src/test/`, `bot-test/runner.js`, `bot-test/test/`, `doc/`), plus the 22 pre-existing untracked
+`.claude/skills/*` folders.
+
+---
+
+## 8. Independent review
+
+A read-only built-in agent reviewed the uncommitted diff in place and reported **no blockers**.
+It checked these areas and found them correct:
+- request races
+- TeleportOp identity and single dispatch
+- Folia ownership
+- reload atomicity
+- MiniMessage escaping
+- telemetry gating
+- shutdown guards
+- CI env and regex hardening (it independently re-checked every pinned SHA with `git ls-remote`)
+- contract preservation
+- allocation-free move hot path
+
+Each finding was checked against the code before acting:
+
+| # | Finding | Verdict | Action |
+|---|---|---|---|
+| 1 | `/tpa` no longer prefix-matches names (F-29) | Confirmed, intended | Kept; stale comment removed. **Behaviour change, belongs in the next CHANGELOG** |
+| 2 | Other plugins' `PLUGIN` teleports now cancel countdowns; CLAUDE.md said otherwise | Confirmed | CLAUDE.md §6 corrected. **Behaviour change, belongs in the next CHANGELOG** |
+| 3 | Request cooldown survives reconnect (F-15) | Confirmed, intended | Kept. **Behaviour change, belongs in the next CHANGELOG** |
+| 4 | Int-only parsing rejected `5.0` / `"60"` configs that used to load | Confirmed, regression | Fixed: whole numbers in any YAML form load; fractions and text are errors; separate range message. **CFG-08** (M8 killed) |
+| 5 | Accept is announced/counted even if the countdown is then refused (TELEPORTING in flight, or Folia teleporter retired) | Confirmed | **Not fixed**: narrow window, the teleporter still gets the cancel message. Residual risk, see below |
+| 6 | Late `/back` callback after quit + rejoin could clear a newer `/back`'s in-flight claim and set a cooldown | Confirmed | Fixed: per-attempt token (`remove(uuid, token)`); no cooldown for a player who left. **BACK-05** (M7 killed) |
+| 7 | Expiry sweep can log one warning if disable lands between the check and dispatch | Confirmed, harmless | Not changed (log noise at shutdown only) |
+| 8 | Titles: cleared only if titles are still enabled; not cleared on disable | Confirmed | `endTitle` now clears unconditionally. On disable titles fade on their own (≤ delay); not changed |
+| 9 | Stale comment about threshold reflecting `/tpareload` | Confirmed | Fixed |
+| 10 | No `junit-platform-launcher` runtime dependency | Valid for Gradle 9; Gradle 8.13 runs fine | Not changed (wrapper stays 8.13 by contract); note for the Gradle 9 upgrade |
+| 11 | Enum-style sound names with `_` in the key don't resolve | Pre-existing, not a regression | Out of Phase 1 scope; noted |
+| 12 | New files are untracked and must be committed together (CI needs `bot-test/runner.js` and `bot-test/test/`) | Confirmed | Noted for whoever commits |
+
+**Residual risk after review:** finding 5. The accept message and the stats count are recorded
+before `ops.start` can refuse a countdown, which happens only while the same teleporter's previous
+teleport is still in flight, or when it retired on Folia. No state is corrupted, and the teleporter
+sees "cancelled".
+
+---
+
+## 9. Process notes and deviations
+
+- **Tooling incident (fixed, no data loss):** a Node script that edited `CLAUDE.md` used
+  `String.replace` with replacement text containing `` `$` ``. JavaScript treats `` $` `` there as
+  "text before the match", so the file was multiplied. Root cause found; `CLAUDE.md` was unmodified
+  at session start, so it was regenerated from `HEAD` and the same edits reapplied with literal
+  replacements (604 lines, one §1). Other node-edited files were checked and are not affected.
+- One read-only inventory command was blocked by a safety check (complex quoting). It contained no
+  removal and was re-run in plain syntax as a scratch script.
+- Line endings: edited files keep their original working-tree style where it was consistent
+  (`UpdateChecker.kt` normalised back to CRLF after a mixed edit).
+
+**Not done (by instruction):** no commit, push, staging, branch, worktree, PR, merge, tag,
+version bump, release or deploy; no destructive cleanup or untracking. No `bun install`,
+Mineflayer, Paper/Folia downloads or LuckPerms; `run/` neither modified nor started; no GPanel and
+no production server access; `../MinecraftBot` not accessed. User skill folders are preserved.

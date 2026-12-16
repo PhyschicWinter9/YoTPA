@@ -214,10 +214,10 @@ Rules that hold everywhere in this codebase:
 | Purpur 1.21.x | Assumed | claimed in release notes as tested historically; re-verify per release |
 | Paper 26.1.x | **Stress verified** | 2026-12-15: live `bun run stress` passed both gates (5 bots, default config) — stress only, no functional-suite pass. Earlier: July 2026 research: scheduler/PDC/Sound/`teleportAsync` APIs unchanged from 1.21.x (medium confidence — formal release notes were sparse) |
 | Paper 26.2.x | Assumed | same research basis; **no runtime pass recorded yet** |
-| Paper 26.4 (build 70-alpha) | **Startup verified** | 2026-12-15: designated test server, Java 25, YoTPA 1.6.2 enables clean (log). Functional/permission/stress runs blocked until the server is network-isolated — see `doc/YoTPA-Phase-1-Report.md` §11 |
+| Paper 26.4 (build 70-alpha) | **Tested** | 2026-12-15/16: designated test server, Java 25, YoTPA 1.6.2: full bot suite 40/40 (0 skip, real timings 60/30/30, LuckPerms scenarios included) and both stress gates. See `doc/YoTPA-Phase-1-Report.md` §11.11 |
 | Paper 26.3.x | **Partially tested** | September 2026: MC 26.3 ("Wilderness Bound") shipped 2026-09-15/16; Paper only has **experimental/alpha** builds so far (no stable numbered build, no papermc.io news post yet). API-surface grep found nothing this plugin touches affected by known 26.x changes (incl. the 26.2 Adventure-5 BookMeta/ClickEvent/HoverEvent removals); compiles clean, zero code changes, against the same 1.21.11 floor. **Boots-clean runtime pass done** 2026-09-17 — real Paper 26.3-8-alpha jar on JDK 25, plugin enables cleanly (performance-mode detection, messages, bStats, update check all fire with no errors/exceptions). **Not yet done:** a player-driven `/tpa` → accept → countdown → teleport → `/back` cycle and a bot-suite run — do those before calling this row "Tested" |
 | Folia 1.21.x | **Partially tested** | code paths designed for Folia and compile; the v1.6.1 countdown-start fix has **not** had a live Folia pass — do one before claiming "tested" |
-| Folia 26.3 (build 31-stable) | **Startup verified** | 2026-12-15: designated test server, Java 25, YoTPA 1.6.2 enables clean (update check on the Folia async scheduler). **No cross-region run** — do not call Folia verified until one passes (report §11.8) |
+| Folia 26.3 (build 31-stable) | **Tested (functional + stress)** | 2026-12-16: full bot suite 40/40 (1000-block, Nether, End, cross-world `/back`, deaths) and both stress gates, no thread exceptions. **Region ownership not proven** (no `/tps` region evidence recorded): do not claim cross-region safety until a `REGION VERDICT: separate` run is recorded (report DEBT-03) |
 | Folia 26.1 / 26.2 | Assumed | No runtime pass recorded |
 | Spigot (non-Paper) | **Not supported** | uses Paper-only API (`teleportAsync`, entity schedulers, `pluginMeta`, `hasChangedPosition`) |
 
@@ -448,7 +448,10 @@ Run: start a test server (`online-mode=false`, plugin installed, ideally the fas
 documented in `config.js`: timeout 15 / cooldown 5 / delay 5 / back-cooldown 10), then
 `bun run index.js` (`--quick` skips stress, `--stress` runs only stress). On a server with other
 timings pass its values: `--request-timeout=<s> --request-cooldown=<s> --back-cooldown=<s>` — bots
-then wait out the real cooldowns (tracked from the plugin's own replies). Core scenarios
+then wait out the real cooldowns (tracked from the plugin's own replies). Placement is
+platform-aware (server brand, or `--platform=paper|folia`): Paper uses `/spreadplayers`; Folia disables it, so the
+harness probes the loaded terrain as a spectator and `/tp`s to a verified floor. On Folia, `separate()` prints `/tps`
+as region evidence; distance alone never counts as region separation. Core scenarios
 **hard-assert on the plugin's default chat messages** — customized `messages.yml` on the test
 server will cause false failures. The suite needs LuckPerms (`/lp`) for the two permission
 scenarios; they SKIP without it, and also SKIP when the test account already has an explicit

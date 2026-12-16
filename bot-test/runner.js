@@ -149,5 +149,138 @@ export function placementProblem(target, state) {
   if (state.health <= 0) return "dead after placement";
   if (state.health < state.healthBefore) return `lost health ${state.healthBefore} → ${state.health} after placement (hazard: lava, suffocation, drowning?)`;
   if (Math.abs(state.yLater - state.position.y) > 0.5) return `still falling or moving (y ${state.position.y.toFixed(1)} → ${state.yLater.toFixed(1)})`;
+  if (!isFloor(state.below)) return `no valid standing surface (under feet: ${state.below?.name ?? "unknown"})`;
   return null;
+}
+
+// Blocks that are never a safe floor, or never safe to stand in.
+const HAZARD = /lava|magma|fire|campfire|cactus|sweet_berry|powder_snow|cobweb|pointed_dripstone|wither_rose|portal|gateway/;
+const isFloor = (b) => !!b && b.boundingBox === "block" && !HAZARD.test(b.name);
+const isOpen = (b) => !!b && b.boundingBox === "empty" && !HAZARD.test(b.name) && !/water|bubble_column/.test(b.name);
+
+/** Vanilla commands the harness sends (admin.js, index.js, stress.js). */
+export const HARNESS_COMMANDS = ["execute", "spreadplayers", "tp", "gamemode", "kill", "attribute", "effect", "say", "lp", "tps"];
+// Folia FAQ "What commands does Folia disable?" (docs.papermc.io/folia/faq), lowercased command names.
+const FOLIA_DISABLED = ["bossbar", "clone", "data", "datapack", "debug", "function", "item", "loot", "reload", "return", "ride",
+  "rotate", "schedule", "scoreboard", "spectate", "spreadplayers", "tag", "team", "teammsg", "tick", "trigger", "perf", "save-all", "restart"];
+
+export function unsupportedCommands(platform, commands) {
+  return platform === "folia" ? commands.filter((c) => FOLIA_DISABLED.includes(c)) : [];
+}
+
+/** "paper" or "folia" from the server brand; --platform=paper|folia overrides. Never guesses. */
+export function detectPlatform(brand, argv) {
+  const flag = argv.find((a) => a.startsWith("--platform="))?.split("=")[1];
+  if (flag !== undefined) {
+    if (flag === "paper" || flag === "folia") return flag;
+    throw new Error(`ENVIRONMENT: --platform=${flag} is not paper or folia`);
+  }
+  if (/folia/i.test(brand ?? "")) return "folia";
+  if (/paper|purpur|pufferfish/i.test(brand ?? "")) return "paper";
+  throw new Error(`ENVIRONMENT: cannot tell Paper from Folia (server brand: ${brand ?? "none"}); pass --platform=paper|folia`);
+}
+
+const CONFIRM = /^(Spread \d+ entit|Teleported |Set .*game mode)/;
+/** Is this admin reply the success reply for a command about `name`? (null: the reply names nobody, e.g. spreadplayers) */
+export const confirmsFor = (text, name) => CONFIRM.test(text) && (name == null || text.includes(name));
+
+export const placementMethod = (platform) => (platform === "folia" ? "probe-tp" : "spreadplayers");
+
+export const tpCommand = (name, dim, x, y, z) => `/execute in ${dim} run tp ${name} ${x + 0.5} ${y} ${z + 0.5}`;
+
+/** Highest y (top → bottom) where feet and head are open and the block below is a safe floor. */
+export function findStandY(blockAt, top, bottom) {
+  for (let y = top; y > bottom; y--) {
+    const feet = blockAt(y), head = blockAt(y + 1), floor = blockAt(y - 1);
+    if (!feet || !head || !floor) return { unloaded: true };
+    if (isOpen(feet) && isOpen(head) && isFloor(floor)) return { y };
+    // standing in liquid ends the column: anything below is submerged
+    if (/water|lava/.test(feet.name)) return { y: null };
+  }
+  return { y: null };
+}
+
+/** Columns to probe around (x, z): the target first, then rings out to 16 blocks. */
+export function probeColumns(x, z) {
+  const cols = [{ x, z }];
+  for (let r = 4; r <= 16; r += 4)
+    for (let dx = -r; dx <= r; dx += 4)
+      for (let dz = -r; dz <= r; dz += 4)
+        if (Math.max(Math.abs(dx), Math.abs(dz)) === r && Math.hypot(dx, dz) <= 16) cols.push({ x: x + dx, z: z + dz });
+  return cols;
+}
+
+/** One placement verdict. Without a confirmed command (or a verified already-there state) it is never success. */
+export function placementOutcome({ already, refusal, confirmed, problem }) {
+  if (already) return { outcome: "already-positioned", ok: true };
+  if (refusal) return { outcome: /unknown or incomplete|unknown command/i.test(refusal) ? "unsupported" : "failed", ok: false, detail: refusal };
+  if (!confirmed) return { outcome: "timeout", ok: false, detail: "no success reply from the server" };
+  if (problem) return { outcome: "unsafe", ok: false, detail: problem };
+  return { outcome: "placed", ok: true };
+}
+
+/**
+ * --only=<name part>[,<name part>…]: run just the scenarios whose name contains each part (case-insensitive).
+ * No flag: the full list, unchanged. A part that matches nothing is an error, never a silent empty run.
+ */
+export function selectScenarios(scenarios, argv) {
+  const flag = argv.find((a) => a.startsWith("--only="));
+  if (flag === undefined) return scenarios;
+  if (argv.includes("--stress")) throw new Error("--only cannot be combined with --stress (it selects functional scenarios only)");
+  const parts = flag.slice("--only=".length).split(",").map((p) => p.trim().toLowerCase()).filter(Boolean);
+  if (!parts.length) throw new Error("--only= names no scenario");
+  for (const p of parts) if (!scenarios.some(([n]) => n.toLowerCase().includes(p))) throw new Error(`unknown scenario "${p}" in --only`);
+  return scenarios.filter(([n]) => parts.some((p) => n.toLowerCase().includes(p)));
+}
+
+/** Effective value from `/lp user <name> permission check <node>` ("true"/"false"/"undefined"/"unknown"). */
+export function effectiveNodeValue(lines) {
+  for (const l of lines) {
+    const m = /result:\s*(true|false|undefined)\b/i.exec(l);
+    if (m) return m[1].toLowerCase();
+  }
+  return "unknown";
+}
+
+/** Is the bot OP, judged from its own `/seed` reply (an OP-only command)? true / false / "unknown". */
+export function opFromSeedReply(lines) {
+  if (lines.some((l) => /^seed:/i.test(l.trim()))) return true;
+  if (lines.some((l) => /unknown or incomplete command|unknown command|permission/i.test(l))) return false;
+  return "unknown";
+}
+
+/** What an unauthorized /back reply proves. Only a refusal (YoTPA's or the server's command gate) is "denied". */
+export function backReplyVerdict(lines) {
+  const has = (re) => lines.some((l) => re.test(l));
+  if (has(/teleporting back/i)) return { verdict: "teleported" };
+  if (has(/before using \/back again/i)) return { verdict: "cooldown" };
+  if (has(/previous location to return/i)) return { verdict: "no-location" };
+  if (has(/don.t have permission to use this command/i)) return { verdict: "denied", by: "plugin" }; // messages.yml errors.no-permission
+  // the server's command gate: Brigadier hides the command, or Bukkit's default permission-message
+  if (has(/unknown or incomplete command|unknown command|you do not have permission to perform this command/i)) return { verdict: "denied", by: "server" };
+  return { verdict: lines.length ? "other" : "none" };
+}
+
+/**
+ * Folia region evidence from the server's /tps reply for two players a and b (same world).
+ * "separate": the server names a region within 256 blocks of each, and they are different regions.
+ * "same": the server reports exactly one region. Anything else, including no reply, is "inconclusive".
+ */
+export function regionVerdict(lines, a, b) {
+  const regions = [];
+  // integer block coordinates on a line that locates a region; decimals in parentheses are TPS figures
+  for (const l of lines.filter((x) => /region/i.test(x) && /around|block|position/i.test(x)))
+    for (const m of l.matchAll(/\(\s*(-?\d+)\s*,\s*(-?\d+)(?:\s*,\s*(-?\d+))?\s*\)/g))
+      regions.push(m[3] === undefined ? { x: +m[1], z: +m[2] } : { x: +m[1], z: +m[3] });
+  const seen = new Set(); // the same region printed twice is one region
+  for (let i = regions.length - 1; i >= 0; i--) { const k = regions[i].x + "," + regions[i].z; if (seen.has(k)) regions.splice(i, 1); else seen.add(k); }
+  const nearest = (p) => {
+    let best = -1, bestD = 256;
+    regions.forEach((r, i) => { const d = Math.hypot(r.x - p.x, r.z - p.z); if (d <= bestD) { best = i; bestD = d; } });
+    return best;
+  };
+  const ia = nearest(a), ib = nearest(b);
+  if (ia >= 0 && ib >= 0 && ia !== ib) return "separate";
+  if (lines.some((l) => /regions?:\s*1\s*$/i.test(l.trim()))) return "same";
+  return "inconclusive";
 }

@@ -22,7 +22,9 @@
  *   bun run index.js --stress   → stress tests only
  *   add --request-timeout=<s>  → server's request-timeout, sets the expiry-flood wait (default 20 s)
  *   add --request-cooldown=<s> --back-cooldown=<s> → server values; bots wait them out (default 5 / 10)
+ *   add --platform=paper|folia  → only if the server brand does not say (Folia has no /spreadplayers)
  *   bun run index.js --quick    → functional tests only (skip stress)
+ *   bun run index.js --only="no permission"  → only scenarios whose name contains it (comma-separate several; no stress)
  *
  * Preconditions: admin bot is OP; recommended test config in config.js;
  * LuckPerms for the two permission scenarios (they SKIP without it).
@@ -30,13 +32,14 @@
 
 import { BOT_NAMES, ADMIN, DELAY } from "./config.js";
 import { createBot, createBots, sleep } from "./bot-factory.js";
-import { setBotResolver } from "./admin.js";
+import { setBotResolver, harnessPlatform } from "./admin.js";
 import {
   tpToSpawn, tpFarAway, tpToNether, tpToEnd,
   tpToPlayer, resetAllToSpawn, announce,
 } from "./admin.js";
 import { checkPluginVersion, buildVersion } from "./version-check.js";
-import { createRunner, exitCodeFor, printSummary, SkipError, expiryWaitMs, createCooldownLedger, cooldownArgs, explicitNodeState } from "./runner.js";
+import { createRunner, exitCodeFor, printSummary, SkipError, expiryWaitMs, createCooldownLedger, cooldownArgs, explicitNodeState,
+  selectScenarios, effectiveNodeValue, opFromSeedReply, backReplyVerdict, regionVerdict } from "./runner.js";
 import {
   stressRapidTpa,
   stressConcurrentRequests,
@@ -49,8 +52,11 @@ import {
 // ── CLI flags ────────────────────────────────────────────────────
 const ARGS = new Set(process.argv.slice(2));
 const STRESS_ONLY = ARGS.has("--stress");
-const QUICK       = ARGS.has("--quick");  // skip stress
+const ONLY        = process.argv.some((a) => a.startsWith("--only="));
+const QUICK       = ARGS.has("--quick") || ONLY;  // skip stress (always with --only)
 // --request-cooldown=<s> / --back-cooldown=<s>: the server's values (default: fast test config 5 / 10)
+// --only=<name part>,…: just those scenarios; an unknown name fails the run (exit 1) before any scenario starts
+const SELECTED = (list) => selectScenarios(list, process.argv.slice(2));
 const ledger = createCooldownLedger(cooldownArgs(process.argv.slice(2)));
 
 const liveBots = new Map();
@@ -81,11 +87,14 @@ const { results, run } = createRunner({ pause: () => sleep(2000) });
 /** Resolve with the first line containing substr (case-insensitive); reject on timeout. */
 function waitForMessage(bot, substr, timeoutMs = 6000) {
   return new Promise((resolve, reject) => {
+    const seen = []; // what the bot did get, so a timeout says why
     const timer = setTimeout(() => {
       bot.removeListener("message", handler);
-      reject(new Error(`Timeout waiting for "${substr}" on ${bot.username}`));
+      const got = seen.length ? `; got: ${seen.slice(-3).map((t) => JSON.stringify(t)).join(" | ")}` : "; got nothing";
+      reject(new Error(`Timeout waiting for "${substr}" on ${bot.username}${got}`));
     }, timeoutMs);
     function handler(msg) {
+      seen.push(msg.toString());
       if (msg.toString().toLowerCase().includes(substr.toLowerCase())) {
         clearTimeout(timer);
         bot.removeListener("message", handler);
@@ -132,6 +141,13 @@ async function separate(admin, mover, anchor) {
   await sleep(1500);
   const d = dist(pos(mover), pos(anchor));
   assert(d > 50, `precondition: bots should be apart before teleport, only ${d.toFixed(1)} blocks`);
+  // Folia: distance is not region ownership. Record the server's own region report; never assert on distance alone.
+  if (harnessPlatform(admin) === "folia") {
+    const lines = await collectMessages(admin, async () => admin.chat("/tps"), 2500);
+    console.log(`    REGION EVIDENCE (${mover.username} vs ${anchor.username}, ${d.toFixed(0)} blocks apart), /tps:`);
+    for (const l of lines.length ? lines : ["(no reply)"]) console.log(`      ${l}`);
+    console.log(`    REGION VERDICT: ${regionVerdict(lines, pos(mover), pos(anchor))} (separate = the server named a different region near each bot)`);
+  }
 }
 
 /** Full accept flow; asserts the success message and that the teleporter landed next to the destination. */
@@ -435,18 +451,43 @@ async function scenarioBackNoLocation(bots) {
   await expectMessage(bots[4], "previous location", () => bots[4].chat("/back"));
 }
 
-// B5. /back without permission (LuckPerms)
+// B5. /back without yotpa.back is refused by authorization alone and costs nothing (LuckPerms).
+// Proof is behavioural: not OP, a real destination, no cooldown, effective node false; the refused /back
+// neither moves the player nor consumes the destination, which still works once the node is restored.
 async function scenarioBackNoPermission(bots, admin) {
   await requireLuckPerms(admin);
   const bot = bots[4];
   await requireNoExplicitNode(admin, bot.username, "yotpa.back");
+  const seed = await collectMessages(bot, async () => bot.chat("/seed"), 2000);
+  assert(opFromSeedReply(seed) === false, `precondition: ${bot.username} must be a non-OP (its /seed reply: ${JSON.stringify(seed)})`);
+  announce(admin, "/back without permission");
+  await tpFarAway(admin, bot.username);
+  await sleep(2000);
+  const deathSpot = pos(bot), deathDim = dim(bot);
+  const died = waitForDeath(bot);
+  admin.chat(`/kill ${bot.username}`);
+  await died;
+  await sleep(3000); // respawn + death-saved notice
+  await pace(bot, "back"); // no running /back cooldown can be the reason for a refusal
+  const before = pos(bot), beforeDim = dim(bot);
+  assert(beforeDim !== deathDim || dist(before, deathSpot) > 100, "precondition: respawn point must be away from the saved /back destination");
   admin.chat(`/lp user ${bot.username} permission set yotpa.back false`);
-  await sleep(1000);
   try {
-    await expectMessage(bot, "permission", () => bot.chat("/back"));
+    await sleep(1000);
+    const check = await collectMessages(admin, async () => admin.chat(`/lp user ${bot.username} permission check yotpa.back`), 2000);
+    const effective = effectiveNodeValue(check);
+    assert(effective === "false", `precondition: effective yotpa.back is "${effective}", expected false (LuckPerms said: ${JSON.stringify(check.slice(-4))})`);
+    const reply = await collectMessages(bot, async () => bot.chat("/back"), 3000);
+    const v = backReplyVerdict(reply);
+    console.log(`    unauthorized /back → ${v.verdict}${v.by ? ` by ${v.by}` : ""}: ${JSON.stringify(reply)}`);
+    assert(v.verdict === "denied", `unauthorized /back was not refused (${v.verdict}): ${JSON.stringify(reply)}`);
+    assert(dim(bot) === beforeDim && dist(pos(bot), before) < 1, "unauthorized /back moved the player");
   } finally {
     await restoreNode(admin, bot.username, "yotpa.back");
   }
+  // the refused attempt consumed nothing: with the node restored, the same destination still works
+  await backToDeathSpot(bot, deathSpot, deathDim);
+  await tpToSpawn(admin, bot.username);
 }
 
 // B6. /back after cross-world TPA — returns to the original world
@@ -675,6 +716,7 @@ async function main() {
   console.log("║       YoTPA — Full Plugin Test Suite                 ║");
   console.log("╚══════════════════════════════════════════════════════╝");
 
+  if (STRESS_ONLY) SELECTED([]); // --stress with --only: refuse instead of running nothing
   await checkPluginVersion();
   console.log(`Bots: ${BOT_NAMES.join(", ")}`);
   console.log(`Admin: ${ADMIN.username}\n`);
@@ -689,55 +731,50 @@ async function main() {
     await sleep(DELAY.afterSpawn);
 
     if (!STRESS_ONLY) {
-      await run("TPA — accept (teleport verified)",        () => scenarioTpaAccept(bots, admin));
-      await run("TPA — deny",                              () => scenarioTpaDeny(bots));
-      await run("TPA — timeout (request-timeout: 15 recommended)", () => scenarioTpaTimeout(bots));
-      await run("TPA — self (expect error)",               () => scenarioTpaSelf(bots));
-      await run("TPA — non-existent player (expect error)",() => scenarioTpaInvalidPlayer(bots));
-      await run("TPA — cooldown enforced",                 () => scenarioCooldown(bots));
-
-      await run("TPAHERE — accept (teleport verified)",    () => scenarioTpahereAccept(bots, admin));
-      await run("TPAHERE — deny",                          () => scenarioTpahereDeny(bots));
-      await run("TPAHERE — timeout",                       () => scenarioTpahereTimeout(bots));
-      await run("TPAHERE — self (expect error)",           () => scenarioTpahereSelf(bots));
-      await run("TPAHERE — non-existent player (error)",   () => scenarioTpahereInvalidPlayer(bots));
-
-      await run("Movement cancel during countdown",        () => scenarioMovementCancel(bots, admin));
-      await run("Accept with no pending request",          () => scenarioAcceptNoPending(bots));
-      await run("Deny with no pending request",            () => scenarioDenyNoPending(bots));
-
-      await run("/tpastats (admin)",                       () => scenarioStats(bots, admin));
-      await run("/tpainfo — installed version == this build", () => scenarioInfo(bots, admin));
-      await run("/tpareload (admin)",                      () => scenarioReload(bots, admin));
-
-      await run("Simultaneous 2-pair concurrent TPA",      () => scenarioSimultaneous(bots, admin));
-
-      await run("Large distance TPA (1000 blocks)",        () => scenarioLargeDistance(bots, admin));
-      await run("Cross-world TPA — Nether → Overworld",    () => scenarioCrossWorldNetherToOverworld(bots, admin));
-      await run("Cross-world TPA — Overworld → Nether",    () => scenarioCrossWorldOverworldToNether(bots, admin));
-      await run("Cross-world TPA — Overworld → End",       () => scenarioCrossWorldToEnd(bots, admin));
-      await run("Cross-world TPAHERE — host in Nether",    () => scenarioCrossWorldTpahereFromNether(bots, admin));
-      await run("Large distance + movement cancel",        () => scenarioLargeDistanceMovementCancel(bots, admin));
-      await run("/tpareload by admin then verify TPA",     () => scenarioReloadThenTpa(bots, admin));
-
-      await run("BACK — return to origin after TPA",       () => scenarioBackAfterTpa(bots, admin));
-      await run("BACK — return to origin after TPAHERE",   () => scenarioBackAfterTpahere(bots, admin));
-      await run("BACK — single-use",                       () => scenarioBackSingleUse(bots, admin));
-      await run("BACK — no prior location (fresh session)",() => scenarioBackNoLocation(bots));
-      await run("BACK — no permission (LuckPerms)",        () => scenarioBackNoPermission(bots, admin));
-      await run("BACK — cross-world return",               () => scenarioBackCrossWorld(bots, admin));
-      await run("BACK — concurrent /back on 3 bots",       () => scenarioBackConcurrent(bots, admin));
-      await run("BACK — after death (admin /kill)",        () => scenarioBackAfterDeath(bots, admin));
-      await run("BACK — after PvP death",                  () => scenarioBackAfterPvpDeath(bots, admin));
-      await run("BACK — cooldown blocks rapid re-use",     () => scenarioBackCooldown(bots, admin));
-      await run("BACK — bypass.back-cooldown (LuckPerms)", () => scenarioBackCooldownBypass(bots, admin));
-
-      // R1/R2 disconnect and rejoin bots[4] — keep last
-      await run("REGRESSION — accept while already moving", () => scenarioAcceptWhileMoving(bots, admin));
-      await run("REGRESSION — /tpainfo heap figures sane",  () => scenarioInfoRamSanity(bots, admin));
-      await run("REGRESSION — destination offline mid-countdown", () => scenarioDestinationOffline(bots, admin));
-      await run("REGRESSION — requester quits before accept",     () => scenarioRequesterQuit(bots));
-
+      const scenarios = [
+        ["TPA — accept (teleport verified)",        () => scenarioTpaAccept(bots, admin)],
+        ["TPA — deny",                              () => scenarioTpaDeny(bots)],
+        ["TPA — timeout (request-timeout: 15 recommended)", () => scenarioTpaTimeout(bots)],
+        ["TPA — self (expect error)",               () => scenarioTpaSelf(bots)],
+        ["TPA — non-existent player (expect error)",() => scenarioTpaInvalidPlayer(bots)],
+        ["TPA — cooldown enforced",                 () => scenarioCooldown(bots)],
+        ["TPAHERE — accept (teleport verified)",    () => scenarioTpahereAccept(bots, admin)],
+        ["TPAHERE — deny",                          () => scenarioTpahereDeny(bots)],
+        ["TPAHERE — timeout",                       () => scenarioTpahereTimeout(bots)],
+        ["TPAHERE — self (expect error)",           () => scenarioTpahereSelf(bots)],
+        ["TPAHERE — non-existent player (error)",   () => scenarioTpahereInvalidPlayer(bots)],
+        ["Movement cancel during countdown",        () => scenarioMovementCancel(bots, admin)],
+        ["Accept with no pending request",          () => scenarioAcceptNoPending(bots)],
+        ["Deny with no pending request",            () => scenarioDenyNoPending(bots)],
+        ["/tpastats (admin)",                       () => scenarioStats(bots, admin)],
+        ["/tpainfo — installed version == this build", () => scenarioInfo(bots, admin)],
+        ["/tpareload (admin)",                      () => scenarioReload(bots, admin)],
+        ["Simultaneous 2-pair concurrent TPA",      () => scenarioSimultaneous(bots, admin)],
+        ["Large distance TPA (1000 blocks)",        () => scenarioLargeDistance(bots, admin)],
+        ["Cross-world TPA — Nether → Overworld",    () => scenarioCrossWorldNetherToOverworld(bots, admin)],
+        ["Cross-world TPA — Overworld → Nether",    () => scenarioCrossWorldOverworldToNether(bots, admin)],
+        ["Cross-world TPA — Overworld → End",       () => scenarioCrossWorldToEnd(bots, admin)],
+        ["Cross-world TPAHERE — host in Nether",    () => scenarioCrossWorldTpahereFromNether(bots, admin)],
+        ["Large distance + movement cancel",        () => scenarioLargeDistanceMovementCancel(bots, admin)],
+        ["/tpareload by admin then verify TPA",     () => scenarioReloadThenTpa(bots, admin)],
+        ["BACK — return to origin after TPA",       () => scenarioBackAfterTpa(bots, admin)],
+        ["BACK — return to origin after TPAHERE",   () => scenarioBackAfterTpahere(bots, admin)],
+        ["BACK — single-use",                       () => scenarioBackSingleUse(bots, admin)],
+        ["BACK — no prior location (fresh session)",() => scenarioBackNoLocation(bots)],
+        ["BACK — no permission (LuckPerms)",        () => scenarioBackNoPermission(bots, admin)],
+        ["BACK — cross-world return",               () => scenarioBackCrossWorld(bots, admin)],
+        ["BACK — concurrent /back on 3 bots",       () => scenarioBackConcurrent(bots, admin)],
+        ["BACK — after death (admin /kill)",        () => scenarioBackAfterDeath(bots, admin)],
+        ["BACK — after PvP death",                  () => scenarioBackAfterPvpDeath(bots, admin)],
+        ["BACK — cooldown blocks rapid re-use",     () => scenarioBackCooldown(bots, admin)],
+        ["BACK — bypass.back-cooldown (LuckPerms)", () => scenarioBackCooldownBypass(bots, admin)],
+        // R1/R2 disconnect and rejoin bots[4] — keep last
+        ["REGRESSION — accept while already moving", () => scenarioAcceptWhileMoving(bots, admin)],
+        ["REGRESSION — /tpainfo heap figures sane",  () => scenarioInfoRamSanity(bots, admin)],
+        ["REGRESSION — destination offline mid-countdown", () => scenarioDestinationOffline(bots, admin)],
+        ["REGRESSION — requester quits before accept",     () => scenarioRequesterQuit(bots)],
+      ];
+      for (const [name, fn] of SELECTED(scenarios)) await run(name, fn);
       printSummary(results);
     }
 

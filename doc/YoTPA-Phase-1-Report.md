@@ -74,7 +74,7 @@ AL = ACCEPTED_LIMITATION, DEF = DEFERRED.
 | F-17 | FV | Floor division → 0 s silent. Ceiling + single map read | CD-01 | — |
 | F-18 | FRU | Fixed 6 s title, never cleared. Title stay = delay; cleared on every terminal outcome | Code review | Visual check needs a client (DEBT-02) |
 | F-19 | FV | Wall clock. `System.nanoTime()` with wrap-safe subtraction | CD-02, OP-08 | — |
-| F-20 | FRU | `/back` now uses `teleportAsync` on both platforms. TPA keeps sync Paper `teleport(destination)`: the destination is an online player, so its chunk is loaded | Code review | Not measured (DEBT-05) |
+| F-20 | FV | `/back` now uses `teleportAsync` on both platforms. TPA keeps sync Paper `teleport(destination)`: the destination is an online player, so its chunk is loaded | Code review; **live: every `/back` scenario (origin, cross-world, concurrent, after `/kill` and PvP death) passed on Paper 26.4 and Folia 26.3 (§11.11)** | Latency of `/back` not measured (DEBT-05); FRU → FV in 01H–01I |
 | F-21 | DEF | README documents `/tpareload` as in-game; enabling console is a contract decision | — | Product decision |
 | F-22 | FV | `UpdateChecker` read `plugin.config`. Now reads a `soundsEnabled` lambda over the published snapshot; no mutable-config reads remain | `grep` (0 hits) | — |
 | F-23 | FV | Suffixes parsed to 0. SemVer precedence; malformed is never newer | VER-01–04 (RED on old) | — |
@@ -86,7 +86,7 @@ AL = ACCEPTED_LIMITATION, DEF = DEFERRED.
 | F-30 | FRU | Up to 10 s blocking wait; lateinit assumed. `shutdownNow` + 1 s await (interrupt preserved), `isInitialized` guards, `running` flag stops sweep scheduling and late `/back` cooldown writes; `ops.clear()` makes late callbacks stale | Static | DEBT-02 |
 | F-29 | FRU | `getPlayer(String)` prefix match → `getPlayerExact` | Static | DEBT-01 |
 | F-31 | FV | Exit code ignored failures. `exitCodeFor` (fail / stress gate / crash → 1); `finally` disconnect | RUN-01–06, M6 | Live suite run blocked (DEBT-01) |
-| F-32 | FRU | Scenarios only logged. Every scenario now hard-asserts (messages, dimension, distance); stress gates set `ok` | `node --check` | DEBT-01/02 |
+| F-32 | FV | Scenarios only logged. Every scenario now hard-asserts (messages, dimension, distance); stress gates set `ok` | `node --check`; **live: full suite 40/40 on Paper 26.4 and Folia 26.3, both stress gates on both (§11.11)** | FRU → FV in 01H–01I |
 | F-33 | FV | npm scripts pointed at nonexistent `scenarios/*.js`. Replaced with real entry points | File existence | — |
 | F-34 | FV | Hard-coded 1.6.1. Expected version is read from `build.gradle.kts` (config fallback 1.6.2) | RUN-07 | — |
 | F-35 | FV | No behavioral gate. CI `build` runs JUnit (46 tests) + offline runner tests | Local run; **CI succeeded on Actions at `1980537`, `378ad61`, `c975443` (§11.5)** | — (moved FRU → FV in 01H–01I) |
@@ -98,11 +98,13 @@ AL = ACCEPTED_LIMITATION, DEF = DEFERRED.
 | F-41 | DEF | Ignore rules don't untrack. `.kotlin/`, `run/` rules added; `git rm --cached` set listed in §6 awaiting approval | `git check-ignore` | Same |
 | F-42 | FV | README badges (Paper 1.21.11+, Kotlin 2.3.0), removed nonexistent `/tpacancel` and `/tpatoggle` and the unsupported 500+ / % claims, real permissions and thresholds; CLAUDE.md architecture refreshed | Static | — |
 
-**Totals (after 01H–01I, §11):** FIXED_VERIFIED 16 (F-01, 02, 03, 07, 17, 19, 22, 23, 26, 28, 31, 33, 34, 35, 37, 42) ·
-FIXED_RUNTIME_UNVERIFIED 19 (F-04, 05, 06, 08, 09, 10, 11, 12, 13, 14, 15, 18, 20, 24, 29, 30, 32,
+**Totals (after 01H–01I, §11):** FIXED_VERIFIED 18 (F-01, 02, 03, 07, 17, 19, 20, 22, 23, 26, 28, 31, 32, 33, 34, 35, 37, 42) ·
+FIXED_RUNTIME_UNVERIFIED 17 (F-04, 05, 06, 08, 09, 10, 11, 12, 13, 14, 15, 18, 24, 29, 30,
 36, 38) · PARTIALLY_FIXED 1 (F-16) · ACCEPTED_LIMITATION 2 (F-25, 27) · DEFERRED 4 (F-21, 39,
-40, 41) · OPEN 0 · ALREADY_FIXED 0 · FALSE_POSITIVE 0 · BLOCKED 0 → **16 + 19 + 1 + 2 + 4 = 42**.
-At Phase 1 close it was 15 FV / 20 FRU; the only change is F-35.
+40, 41) · OPEN 0 · ALREADY_FIXED 0 · FALSE_POSITIVE 0 · BLOCKED 0 → **18 + 17 + 1 + 2 + 4 = 42**.
+At Phase 1 close it was 15 FV / 20 FRU; 01H–01I moved F-35 (CI), F-20 and F-32 (live runs). F-05, F-06,
+F-13, F-15 and F-29 stay FRU: the live suite passes around them but no scenario exercises their specific fix
+(same-player concurrent `/back`, failed-teleport path, death during a countdown, cooldown across reconnect, prefix names).
 Per package: 01A 5 · 01B 7 · 01C 7 · 01D 6 · 01E 9 · 01F 6 · 01G 2 = 42.
 
 No accepted limitation weakens a mandatory safety invariant. F-25 and F-27 are labelling and
@@ -134,8 +136,8 @@ CLAUDE.md §4.
 |---|---|---|---|---|
 | Paper 1.21.x | 21 | Compile against paper-api 1.21.11 + JUnit core tests | Build ✅, tests 46/46 ✅ | Live: historical bot-suite pass (v1.6.0 era) only; Phase 1 wiring unverified (DEBT-02) |
 | Paper 26.1 | — | Live stress suite, 5 bots + admin (§10) | ✅ both gates pass, 0 errors/timeouts | **Stress verified** (historical); functional suite not run |
-| Paper 26.4 build 70-alpha (rev a9c5720) | 25 | Startup log, 2026-12-15 (§11.1) | ✅ enabled clean | **Startup verified** only; functional/permission/stress blocked (isolation) |
-| Folia 26.3 build 31-stable (rev 78a3f62) | 25 | Startup log, 2026-12-15 (§11.1) | ✅ enabled clean | **Startup verified** only; cross-region not verified (DEBT-03) |
+| Paper 26.4 build 70-alpha (rev a9c5720) | 25 | Startup log; full bot suite (`--quick`, server timings 60/30/30) and stress, 2026-12-15/16 (§11.11) | ✅ functional 40/40, 0 skip; stress both gates; LuckPerms B5/B11 | **Tested** |
+| Folia 26.3 build 31-stable (rev 78a3f62) | 25 | Startup log; full bot suite and stress, 2026-12-16 (§11.11) | ✅ functional 40/40, 0 skip (incl. 1000-block, Nether, End, death); stress both gates | **Tested (functional + stress)**; region separation not proven (DEBT-03) |
 | Paper 26.2 | 25 | none | — | Assumed (unchanged) |
 | Paper 26.3 alpha | 25 | none in Phase 1 | — | Historical boots-clean pass (2026-09-17) predates these changes |
 | Folia 1.21.x | 21 | none | — | Partially tested historically; DEBT-03 |
@@ -177,7 +179,7 @@ is out of scope and not proposed.
 | F-37 negative control | scratch `processResources` | Old config: exit 1 "Missing property (cost)"; new config: exit 0, `$cost` copied verbatim |
 | Release tag gate | local bash with 9 inputs | Only `v1.6.2`, `v10.0.33` accepted |
 | Artifact | `jar tf` / `javap` | `YoTPA-1.6.2.jar` 1,947,334 B (+39.1 KB vs baseline); major 65; `net/kyori` 0; unrelocated `org/bstats` 0; relocated bStats 19; test classes 0; `plugin.yml` version 1.6.2 / api 1.21 / folia-supported true |
-| Live integration / stress | — | Functional suite, LuckPerms and Folia still not run (DEBT-01…04). Stress passed on Paper 26.1 after Phase 1 (§10) |
+| Live integration / stress | — | Full suite 40/40 and both stress gates on Paper 26.4 and Folia 26.3; LuckPerms B5/B11 pass on both (§11.11). Region separation on Folia unproven (DEBT-03); 1.21.x not run |
 
 **Changed files**
 - Production: `YoTPA.kt`, `MessageManager.kt`, `PlayerMoveListener.kt`, `UpdateChecker.kt`,
@@ -326,7 +328,7 @@ the outstanding runtime risk, or after the runs in §11.8.
 By the spec's rules, no bots may run and no OP may be granted while isolation is unverified. All
 live work stayed blocked. Everything that could be checked locally was.
 
-### 11.2 Harness defects found and fixed (RED → GREEN, offline 9 → 14; H-1…H-7)
+### 11.2 Harness defects found and fixed (RED → GREEN, offline 9 → 22; H-1…H-10)
 
 | # | Defect | Evidence | Fix | Test |
 |---|---|---|---|---|
@@ -337,6 +339,9 @@ live work stayed blocked. Everything that could be checked locally was.
 | H-6 | First live functional run (Paper 26.4, 22:01–22:17) failed several scenarios through the environment, not the plugin. Fixed-Y admin teleports put bots inside terrain on the new world: they suffocated, landed in Nether lava, drowned at 1000/1000, and mobs killed them at night (admin included). A death correctly cancels the countdown and respawns the bot, which fails the position asserts | Server log: deaths seconds after accepts (e.g. B1 Alpha drowned 3 s after `/tpaccept`); Nether scenarios stopped before `/tpa`; no exceptions | `tpToPos` uses `/spreadplayers` (safe surface within 16 blocks; Nether `under 110`), then **verifies every placement** on the moved bot (dimension, within 24 blocks, no health lost, standing still; a server refusal also fails) and throws `ENVIRONMENT: unsafe placement …` otherwise. Unexpected deaths are logged (`☠`). Paper test server set to Peaceful (your approval, 22:24) | RUN-13, RUN-14 |
 | H-7 | B5/B11 cleanup never proved restoration | Spec 01H.3 | `restoreNode` re-reads `permission info` after `unset` and fails unless the node is absent again | reuses RUN-12 parser |
 | H-4 | The 5-bot concurrent burst counted a cooldown refusal as a processed request (your 26.1 log: Alpha "wait 4 seconds" inside the burst) | Stress log 2026-12-15 | All bots are paced before the burst; only "Teleport request sent to" counts; refusals are reported separately | ledger tests; burst is latency-only (no gate) |
+| H-8 | The H-6 placement cannot work on Folia: Folia disables `/spreadplayers` (official Folia FAQ, "What commands does Folia disable?"). The check was also negative-only (it looked for refusal text, never required a success reply), so a no-op placement near (0, 0) passed because bots spawn within 24 blocks of it | Folia 26.3 run 2026-12-16 08:51–09:02: 25+ placements with no "Spread" confirmation; no bot `/tpa` after any 1000-block, Nether or End placement; zero deaths, zero `/kill` | Platform from the server brand (`--platform=` overrides; unknown brand is an `ENVIRONMENT` error) plus a command audit printed at start (Folia: only `/spreadplayers` of the harness's commands is disabled). Paper keeps `/spreadplayers`. Folia: spectator above the target, scan the loaded columns (target first, rings to 16 blocks) for a solid non-hazard floor with two open blocks above, never under a liquid, never above y 120 in the Nether; `/tp` there; restore the game mode. A `{ x, y, z, fixture: true }` position in `config.js` is a pre-checked spot used as is. Every placement needs the server's success reply **and** a verified result (dimension, within 24 blocks, solid floor under the feet, no health lost, still). Outcomes are `placed`, `already-positioned` (verified before any command, so none is sent), `unsupported`, `failed`, `unsafe` and `timeout`; all but the first two throw `ENVIRONMENT: placement of …`. No terrain is changed. On Folia `separate()` prints the `/tps` reply as region evidence and asserts nothing about regions | RUN-14 (surface), RUN-15–18 |
+| H-9 | B5 (`/back` without `yotpa.back`) proved nothing beyond a word in a reply. It ran right after B4 reconnected Epsilon, so the player had **no** `/back` destination; it never checked that the node was in effect, that the player was not OP, or that the player did not move; and it required the word "permission", which the server's own command gate does not send. Folia run 09:42:45 failed it on that word | Folia log (set 09:42:44, `/back` 09:42:45, reply not logged); `YoTPA.kt:381` checks `yotpa.back` first and replies "You don't have permission…"; `plugin.yml` gates `/back` with `permission: yotpa.back` and no `permission-message` | B5 now proves authorization by behaviour: non-OP (own `/seed` refused), a real far-away destination (its death spot), no running `/back` cooldown, effective `yotpa.back` = false from `/lp … permission check`. The refused `/back` must be a refusal (YoTPA's message or the server's command gate; cooldown, no-location, success, other text or silence all fail) and must not move the player. Its reply is always printed. After the node is restored (`finally`, re-read), the same destination must still work (`/back` lands within 5 blocks of the death spot). `--only=<name part>` runs chosen scenarios alone (unknown name → exit 1; no flag → full suite unchanged; no stress). `separate()` prints a REGION VERDICT parsed from `/tps` ("separate" only when the server locates a different region near each bot; decimals are ignored as TPS figures) | RUN-19–22 |
+| H-10 | Final independent review (01I.1) of H-8/H-9: no false-PASS path found in placement or B5; two confirmed defects and three loose matches | Review 2026-12-16 | (1) `--stress --only=…` ran nothing and exited 0 → now refused (exit 1) before any bot connects. (2) `command()` accepted any success reply, so a late `/tp` reply could "confirm" the game-mode restore → a reply must name the player (`confirmsFor`; spreadplayers' reply names nobody); the restore is skipped when the mode already matches (vanilla sends no reply then). (3) B5 counted any line containing "permission" as a denial → only YoTPA's exact `errors.no-permission` text, Bukkit's default permission-message, or Brigadier's unknown-command reply count. (4) Portal and gateway blocks are never standing room. (5) `regionVerdict`: duplicate region lines count once; "same" needs a line ending in "regions: 1". Recorded, not changed (all fail safe, Paper passed 40/40 with them): 1.5 s settle after the reply, brand required on Paper, stricter floor check | RUN-16, 17, 19, 21, 22 (22/22) |
 
 Re-checked from 01H.1 and still correct: both stress gates use the real messages; expiry waits
 timeout + 2 s; throughput latency excludes cooldown waits; exit code is nonzero on any failure,
@@ -414,18 +419,18 @@ file changed since `b3cc210`.
 
 | Debt | Findings | Previous | New evidence | Current | Remaining limitation | Blocks full verification | Next action |
 |---|---|---|---|---|---|---|---|
-| DEBT-01 Mineflayer functional suite | F-15, F-29, F-31, F-32 | Partial (stress ran on 26.1) | Suite adapted to real server timings (H-1/H-2); offline 12/12 | **Open**: suite not run live | Scenario assertions unexercised against these builds | Yes | §11.8 run on both servers |
-| DEBT-02 Paper runtime | F-05, F-06, F-08–F-11, F-13–F-15, F-18, F-20, F-24, F-30 | Partial | Paper 26.4-70-alpha startup clean (log); 26.1 stress (§10) | **Partial**: startup only on 26.4 | Teleport/back/reload/toggle wiring not run live; 1.21.x untested | Yes | §11.8 Paper run |
-| DEBT-03 Folia cross-region | F-04, F-05, F-06, F-12, F-24 | Open | Folia 26.3-31-stable startup clean (log; async update check); static audit clean (§11.4) | **Open** | No cross-region run, no region-separation proof | Yes | §11.8 Folia run with region evidence |
-| DEBT-04 LuckPerms | F-32 | Open | LuckPerms 5.5.95 confirmed on both; B5/B11 made non-destructive (H-3); static matrix (§11.3) | **Open** | Not run live | Yes | B5/B11 in §11.8 |
-| DEBT-05 Stress | F-20, F-32 | Partial (26.1) | Burst contamination fixed (H-4) | **Partial** | 26.4 and Folia stress not run; 5 bots only; `/back` latency unmeasured | Yes (target platforms) | `stress` in §11.8 |
+| DEBT-01 Mineflayer functional suite | F-15, F-29, F-31, F-32 | Partial (stress ran on 26.1) | Full suite 40/40, 0 skip on Paper 26.4 and Folia 26.3 at the servers' real timings (H-1…H-9) | **Closed for 26.4 / 26.3** | 1.21.x not run; F-15/F-29 specifics not exercised | No (for the tested platforms) | Run on 1.21.x before claiming it |
+| DEBT-02 Paper runtime | F-05, F-06, F-08–F-11, F-13–F-15, F-18, F-20, F-24, F-30 | Partial | Paper 26.4: tpa/tpahere/accept/deny/timeout/countdown/movement cancel, `/back` (all variants), `/tpareload` (valid), `/tpastats`, `/tpainfo` live | **Partial** | Not exercised live: `/tpareload` with an invalid config, `features.*` toggles, shutdown, death during a countdown, titles (needs a client); 1.21.x | No for the tested flows | Targeted manual checks of the listed items |
+| DEBT-03 Folia cross-region | F-04, F-05, F-06, F-12, F-24 | Open | Folia 26.3: full suite 40/40 incl. 1000-block TPA, cross-world TPA/TPAHERE, cross-world and post-death `/back`; no errors or thread exceptions in the server log | **Open (narrowed)** | Players ~1,400 blocks apart and in different dimensions behaved correctly, but **no region-ownership evidence was captured**: the `REGION EVIDENCE` / `REGION VERDICT` output was not provided, so distinct regions are not proven | Yes (for a cross-region claim) | Rerun `--only="Large distance"` on Folia and record the `REGION VERDICT` lines |
+| DEBT-04 LuckPerms | F-32 | Open | B5 (behavioural: non-OP, real destination, no cooldown, effective node false, no move, destination intact) and B11 passed on Folia, targeted and in the full suite, and in Paper's full suite | **Closed** | — | No | — |
+| DEBT-05 Stress | F-20, F-32 | Partial (26.1) | Both gates PASS, 0 errors on Paper 26.4 and Folia 26.3 (plus 26.1 earlier) | **Closed for target platforms** | 5 bots only; `/back` latency unmeasured; 1.21.x not run | No | Larger-load test only if the support claim needs it |
 | DEBT-06a CI | F-35 | Open | CI succeeded on Actions at 3 pushes | **Closed** | — | No | — |
 | DEBT-06b Release workflow | F-36, F-38 | Open | Local dry run of the version and changelog steps | **Open** | Publication, `softprops` pin and `workflow_dispatch` path unexercised since Phase 1 | Yes (release only) | Runs naturally on the next authorized tag; do not tag just to test |
 
 Paper/Folia 1.21.x runtime coverage is also not established and stays a known gap. No server was
 provisioned.
 
-### 11.8 Consolidated runtime request (blocked until isolation)
+### 11.8 Consolidated runtime request (done: isolation confirmed, runs recorded in §11.11)
 
 Prerequisites, all yours:
 1. **Isolate both servers.** Firewall ports 25595 and 25596 to your test machine's address only,
@@ -451,23 +456,32 @@ per server.
 
 | Gate | Result |
 |---|---|
-| Deterministic regression tests | ✅ 46/46 |
-| Offline harness tests | ✅ 12/12 |
-| Required live functional tests | ❌ not run (blocked) |
-| Paper runtime behaviour | ⚠️ startup only on 26.4; stress on 26.1 |
-| Required permission tests | ❌ not run |
-| Folia cross-region behaviour | ❌ not run |
-| Stress gates in the required environments | ⚠️ 26.1 only |
-| No unresolved critical production defect | ✅ none known |
+| Deterministic regression tests | ✅ 46/46 (clean build, `--rerun-tasks --no-build-cache`, 2026-12-16) |
+| Offline harness tests | ✅ 22/22; `node --check` on all harness files |
+| Required live functional tests | ✅ 40/40, 0 skip on Paper 26.4 and Folia 26.3 |
+| Paper runtime behaviour | ✅ Paper 26.4 (the items in DEBT-02 remain unexercised) |
+| Required permission tests | ✅ B5 (behavioural) and B11 on both |
+| Folia cross-region behaviour | ⚠️ functional at 1,400 blocks and across dimensions; region ownership **not proven** (DEBT-03) |
+| Stress gates in the required environments | ✅ Paper 26.4, Folia 26.3 (and 26.1) |
+| No unresolved critical production defect | ✅ none found; B5 was a harness defect (H-9), not a plugin one |
 | Configuration and security invariants | ✅ unchanged and covered by tests |
-| Build and artifact | ✅ |
-| 42 findings accurately dispositioned | ✅ 16 FV / 19 FRU / 1 PF / 2 AL / 4 DEF |
-| Documentation matches verified behaviour | ✅ |
-| Verification debt documented | ✅ §11.7 |
+| Build and artifact | ✅ deployed JAR `a8c44a03…` downloaded from Folia: content byte-identical (1,084 files) to today's clean build of the same source; shadow layout, Java 21 bytecode, bStats relocated, no Adventure |
+| 42 findings accurately dispositioned | ✅ 18 FV / 17 FRU / 1 PF / 2 AL / 4 DEF |
+| Documentation matches verified behaviour | ✅ CLAUDE.md §4 and report §5 |
+| Verification debt documented | ✅ §11.7 (DEBT-02 partial, DEBT-03 open, DEBT-06b open; 1.21.x untested) |
 | User changes preserved | ✅ `bot-test/config.js` untouched |
 | No unauthorized Git or release operations | ✅ nothing staged, committed, pushed or tagged |
 
-**IMPLEMENTATION COMPLETE — VERIFICATION DEFERRED.** This is not release-ready.
+**READY FOR A RELEASE DECISION, WITH DOCUMENTED LIMITS** (after one short confirmation run, below). No known production defect; every required
+functional, permission and stress gate passed on Paper 26.4 and Folia 26.3. Before the release notes may
+claim Folia *cross-region* safety, DEBT-03 needs the region evidence; without it, claim Folia 26.3 as tested
+for functionality and stress only. 1.21.x stays assumed (historical pass only), and the release workflow
+(DEBT-06b) is first exercised by the tag itself.
+
+**Confirmation run still owed:** the H-10 fixes changed the harness after the 40/40 runs (placement reply matching
+and the B5 denial match). Before relying on the suite again, run `--only="no permission"` on both platforms and
+`--only="Large distance"` on Folia (that run also yields the `REGION VERDICT` for DEBT-03). Production code and the
+deployed JAR are unaffected.
 
 **Proposed next version:** **1.7.0**, a minor bump. Rationale: three intentional behaviour changes
 (exact-name targeting, countdown cancelled by other plugins' teleports, cooldown survives reconnect),
@@ -479,6 +493,50 @@ plus a new message key and stricter config validation. No contract is removed. N
 > history races, all-or-nothing `/tpareload`, statistics/bStats toggles and message-formatting
 > injection (full list in CHANGELOG). **Behaviour changes:** `/tpa` needs the full player name; any
 > other teleport during the countdown cancels it; the request cooldown survives a reconnect.
-> **Compatibility:** built for Paper 1.21.x–26.x (Java 21+). Verified this release: build and
-> automated tests; startup on Paper 26.4-alpha and Folia 26.3; stress on Paper 26.1. *Complete the
-> runtime runs in §11.8 before publishing, and list only the platforms that passed.*
+> **Compatibility:** built for Paper 1.21.x–26.x (Java 21+). Tested this release: Paper 26.4 and
+> Folia 26.3 (full bot suite and stress), stress on Paper 26.1. Paper/Folia 1.21.x: expected to work,
+> not re-tested this release.
+
+### 11.11 Live runs after isolation (2026-12-15/16)
+
+Both runs used the deployed artifact `a8c44a03…`, built from the current source (§11.5). Bots were
+run by the user; panel access was read-only except for the authorized actions in §11.1.
+
+- **Paper 26.4, 22:26–22:46 (H-6 harness).** Stress: both gates PASS, 0 errors (Rapid 12.4 ms, Burst 13.0, Cooldown 12.5, Expiry 13.5, Throughput 26.3 avg).
+  Server log: every Overworld, Nether and End placement confirmed; the only deaths were the intended
+  ones (two admin `/kill`s, one PvP kill); no exceptions; B5/B11 each read the account's permissions,
+  set the node, unset it and read again. **The functional PASS/FAIL list and exit status were not
+  provided**, so DEBT-01/02/04 stay open on Paper.
+- **Folia 26.3, 08:51–09:02 (H-6 harness).** Stress: both gates PASS, 0 errors (Rapid 45.6 ms,
+  Burst 53.2, Cooldown 48.0, Expiry 50.5, Throughput 99.0 avg; recorded as measured, not compared
+  with Paper, because it was a different time and network path). Server log: no exceptions and no
+  warnings beyond offline mode. Request, deny, timeout, self and invalid targets, `/tpahere`, the
+  admin commands, the reconnect cases, B5/B11 set and unset, the cooldown loop and the burst all
+  ran. Every placement-dependent scenario stopped at placement (H-8), so **cross-world, distance,
+  death and `/back`-after-death are unverified on Folia, and there is no region evidence.** DEBT-03
+  stays open. Stress evidence from this run stands: placement is not used by stress.
+- **Folia 26.3, 09:30–09:47 (H-8 harness, `--quick`).** Functional **39/40 PASS, 1 FAIL, 0 SKIP**
+  (user output). Every placement got a server success reply (spectator, `/tp` above, `/tp` to the found
+  floor, game mode restored). Overworld, 1000-block, Nether and End placements, cross-world TPA/TPAHERE,
+  `/back` (origin, single-use, cross-world, concurrent, after `/kill` and PvP death, cooldown), the
+  bypass node (B11) and all regression scenarios passed. No errors in the server log; `/tps` ran 18 times.
+  **FAIL: B5 "BACK — no permission"**: timed out waiting for a reply containing "permission" after
+  `yotpa.back false` (set 09:42:44, `/back` 09:42:45, unset and re-read 09:42:51/52). The reply text is not
+  in the server log. Leading hypothesis, *unconfirmed*: the command dispatcher refuses the command
+  (`plugin.yml` has `permission: yotpa.back` and no `permission-message`) before YoTPA's own
+  no-permission reply, so access is denied but the wording differs. The assertion is unchanged; message
+  timeouts now print the last lines received, so the next run shows the actual reply. Not yet classified
+  as harness or plugin. Exit status and `REGION EVIDENCE` lines: not yet provided.
+- **Next:** rerun on Folia with H-8 (`bun run test`, `config.js` port 25596), then rerun Paper once,
+  because H-8 adds the success-reply and floor checks to the Paper path. Each run must report the
+  PASS/FAIL/SKIP summary, the exit status and the `REGION EVIDENCE` lines. DEBT-03 closes only if
+  the `/tps` output, or the console during the run, shows the two bots in different regions.
+- **Final runs, 2026-12-16 (H-9 harness).** Targeted on Folia: B5 `--only="no permission"` 1/1 and B11
+  `--only="bypass"` 1/1 (log 09:57–09:59 matches each step). Full `--quick` suite: **Folia 40/40, Paper 40/40, 0 fail,
+  0 skip** (user output). Exit lines were not shown; with 0 failures and no crash `exitCodeFor` returns 0 (RUN-05).
+  No `ERROR` or `Exception` in either server log. Not provided: the `unauthorized /back →` line (so whether the
+  refusal came from YoTPA or the server's command gate is unrecorded) and the `REGION EVIDENCE`/`REGION VERDICT`
+  lines (DEBT-03 stays open).
+- **Artifact identity:** the Folia copy of `plugins/YoTPA-1.6.2.jar` (downloaded read-only) has SHA-256
+  `a8c44a03…`; extracted, it is byte-identical to today's clean build. Paper's copy has the same size and the same
+  22:00 install time.

@@ -20,3 +20,7 @@ bot-test/config.js
 # Local runServer output. NOTE: ignore rules do not untrack files already in git —
 # run/ is still tracked until the cleanup manifest in the Phase 1 report is approved.
 run/
+
+# Local working notes, not published
+doc/prompt/
+doc/YoTPA-Phase-1-Report.md

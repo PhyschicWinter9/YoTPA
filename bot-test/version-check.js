@@ -1,9 +1,22 @@
 /**
  * YoTPA — GitHub release version checker
- * Fetches the latest release tag from GitHub and compares against currentVersion in config.js
+ * Compares the version this checkout builds (VersionConfig.PLUGIN_VERSION in
+ * build.gradle.kts) against the latest GitHub release. Informational only:
+ * the version actually installed on the test server is asserted via /tpainfo.
  */
 
+import { readFileSync } from "node:fs";
 import { PLUGIN } from "./config.js";
+
+/** Version the current checkout builds; falls back to config.js if the build file is unreadable. */
+export function buildVersion() {
+  try {
+    const gradle = readFileSync(new URL("../build.gradle.kts", import.meta.url), "utf8");
+    const m = gradle.match(/PLUGIN_VERSION\s*=\s*"([^"]+)"/);
+    if (m) return m[1];
+  } catch {}
+  return PLUGIN.currentVersion;
+}
 
 /**
  * Semantic-version comparison (major.minor.patch).
@@ -21,12 +34,13 @@ function compareSemver(a, b) {
 }
 
 export async function checkPluginVersion() {
-  const { currentVersion, githubRepo } = PLUGIN;
+  const { githubRepo } = PLUGIN;
+  const currentVersion = buildVersion();
   const apiUrl = `https://api.github.com/repos/${githubRepo}/releases/latest`;
 
   console.log(`\n${"─".repeat(60)}`);
   console.log(`  YoTPA Version Check`);
-  console.log(`  Installed : v${currentVersion}`);
+  console.log(`  This build: v${currentVersion}`);
   process.stdout.write(`  Latest    : checking…`);
 
   try {

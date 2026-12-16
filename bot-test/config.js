@@ -21,7 +21,8 @@ export const BOT_NAMES = [
 
 // ── YoTPA plugin version check ─────────────────────────────────
 export const PLUGIN = {
-  currentVersion: '1.6.1',
+  // Fallback only — version-check.js reads VersionConfig.PLUGIN_VERSION from build.gradle.kts
+  currentVersion: '1.6.2',
   githubRepo: 'PhyschicWinter9/YoTPA',
 };
 

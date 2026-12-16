@@ -1,3 +1,47 @@
+### Changelog v1.7.0 — Stability & Reliability Update
+
+A full stability audit of YoTPA: request handling, the teleport countdown, `/back`, `/tpareload`
+and Folia threading were reviewed end to end, and every problem found was fixed. No new features
+and no config changes needed.
+
+**Behaviour Changes (please read):**
+- `/tpa` and `/tpahere` now need the **full player name** (case-insensitive). `/tpa Ste` no longer
+  reaches `Steve`, so a request can't go to the wrong player.
+- **Any teleport during the countdown cancels it**, including other plugins' teleports (homes,
+  warps) and `/back`. Only End gateways are ignored.
+- The **request cooldown survives a reconnect** (no more relog bypass). The `/back` cooldown and
+  saved location are still cleared when a player leaves.
+
+**Fixes:**
+- Expired requests can no longer be accepted, and a newer request can't be removed by the old one's expiry
+- Teleports finish exactly once: no duplicate, ghost or overwritten teleports from late callbacks,
+  deaths or disconnects; `/back` only saves a location after a teleport actually succeeded
+- Dying during a countdown cancels it; countdown titles are always cleared
+- `/tpareload` is all-or-nothing: config and messages are checked first, and nothing changes if they're invalid
+- Invalid values at startup fall back to defaults with a clear console message
+- `features.statistics` and `features.bstats` are now honoured
+- Player names can no longer inject formatting or click actions into messages
+- Cooldowns always show at least 1 second; timing no longer drifts with the system clock
+- Update checker handles pre-release versions correctly and shuts down cleanly
+- Daily statistics reset at midnight; `$` is allowed in `messages.yml`; `/tpainfo` memory figures are accurate
+
+**Server Compatibility:**
+- **Tested for this release (full automated suite: 40 scenarios incl. LuckPerms permissions, plus stress):**
+  Paper 26.4, Folia 26.3
+- **Expected to work (same single JAR, not re-tested for 1.7.0):** Paper and Folia 1.21.x – 26.x, Purpur and other Paper forks
+- **Requires:** Java 21+ (1.21.x servers) / Java 25+ (26.x servers)
+
+**Migration from v1.6.x:**
+1. Stop your server
+2. Replace `YoTPA-1.6.x.jar` with `YoTPA-1.7.0.jar`
+3. Start your server. `config.yml` and `messages.yml` are kept; one new message
+   (`commands.tpastats.disabled`) is added automatically. Check the console once: any invalid
+   config value is now reported and replaced by its default instead of being silently misread.
+
+**Feedback & Ideas:** https://github.com/PhyschicWinter9/YoTPA/issues
+
+---
+
 ### Changelog v1.6.2
 
 **Minecraft 26.3 Compatibility:**

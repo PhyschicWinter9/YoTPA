@@ -22,24 +22,24 @@ back-cooldown: 30
 # ═══════════════════════════════════════════════════════════════
 #                    PERFORMANCE SETTINGS
 # ═══════════════════════════════════════════════════════════════
-# The plugin will automatically detect your server's RAM and adjust
+# The plugin reads the JVM's max heap (-Xmx, not physical RAM) at startup and adjusts
 # its performance settings accordingly. You can override this by
 # changing the mode below.
 
 performance:
   # Performance mode options:
-  # - AUTO: Automatically detect based on available RAM (RECOMMENDED)
-  # - ULTRA_LIGHT: For 512 MB - 1 GB RAM (Free/Cheap VPS)
-  # - LIGHT: For 1-2 GB RAM (Low-end servers)
-  # - BALANCED: For 2-4 GB RAM (Mid-range servers)
-  # - HIGH_PERFORMANCE: For 4+ GB RAM (High-end servers)
+  # - AUTO: Pick from the max JVM heap (RECOMMENDED). Mode changes need a restart.
+  # - ULTRA_LIGHT: Max heap <= 768 MB (Free/Cheap VPS)
+  # - LIGHT: Max heap <= 1.5 GB (Low-end servers)
+  # - BALANCED: Max heap <= 3 GB (Mid-range servers)
+  # - HIGH_PERFORMANCE: Max heap > 3 GB (High-end servers)
   mode: AUTO
 
 # ═══════════════════════════════════════════════════════════════
 #                 PERFORMANCE MODE DETAILS
 # ═══════════════════════════════════════════════════════════════
 #
-# ULTRA_LIGHT (≤ 768 MB RAM):
+# ULTRA_LIGHT (≤ 768 MB max heap):
 #   - No async executor (Bukkit scheduler only)
 #   - Minimal caching
 #   - 30s expiration checks
@@ -47,7 +47,7 @@ performance:
 #   - 0.5 block movement threshold
 #   - Best for: 5-10 players, minimal plugins
 #
-# LIGHT (≤ 1.5 GB RAM):
+# LIGHT (≤ 1.5 GB max heap):
 #   - 2 executor threads
 #   - Moderate caching
 #   - 20s expiration checks
@@ -55,7 +55,7 @@ performance:
 #   - 0.4 block movement threshold
 #   - Best for: 10-15 players, light plugins
 #
-# BALANCED (≤ 3 GB RAM):
+# BALANCED (≤ 3 GB max heap):
 #   - 3 executor threads
 #   - Full caching
 #   - 10s expiration checks
@@ -63,7 +63,7 @@ performance:
 #   - 0.3 block movement threshold
 #   - Best for: 15-25 players, moderate plugins
 #
-# HIGH_PERFORMANCE (> 3 GB RAM):
+# HIGH_PERFORMANCE (> 3 GB max heap):
 #   - 4 executor threads
 #   - Full caching
 #   - 5s expiration checks
@@ -96,10 +96,13 @@ sounds:
 # ═══════════════════════════════════════════════════════════════
 
 features:
-  # Enable statistics tracking (/tpastats command)
+  # Enable local request statistics (/tpastats). In-memory only: counters reset on restart,
+  # "today" follows the server's local calendar date. Applies on /tpareload.
   statistics: true
 
-  # Enable bStats metrics (helps developers understand usage)
+  # Enable bStats metrics (helps developers understand usage).
+  # Read at startup only - RESTART REQUIRED after changing. The global bStats opt-out
+  # (plugins/bStats/config.yml) is honoured as well.
   bstats: true
 
   # Enable title animations during countdown

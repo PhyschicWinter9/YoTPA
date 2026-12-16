@@ -5,6 +5,45 @@ All notable changes to YoTPA will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [1.7.0] - 2026-12-16
+
+### 🛡️ Stability & Reliability Update
+
+A full audit of request, countdown, `/back`, reload and threading code fixed 42 findings. No new
+features and no config migration; three behaviour changes are listed under **Changed**.
+
+### Changed
+- **`/tpa` and `/tpahere` need the full player name** — names are matched exactly (case-insensitive)
+  instead of by prefix, so `/tpa Ste` no longer reaches `Steve`. Prevents a request going to the
+  wrong player when several names share a prefix.
+- **Teleports by other plugins now cancel a running countdown** — any teleport during the countdown
+  (including other plugins' `PLUGIN`-cause teleports and YoTPA's own `/back`) cancels it; only end
+  gateways are ignored. Previously `PLUGIN`-cause teleports were ignored.
+- **Request cooldown survives a reconnect** — leaving and rejoining no longer resets the `/tpa`
+  cooldown (closes a relog bypass). The `/back` cooldown and `/back` location are still cleared on quit.
+
+### Fixed
+- **Expired requests can no longer be accepted**, and an expiry sweep can no longer remove a newer
+  request that replaced the old one.
+- **Teleports finish exactly once**: a countdown, a late Folia teleport callback, death or quit can
+  no longer complete, duplicate or overwrite another operation; `/back` saves the origin only after a
+  successful teleport, and overlapping `/back` attempts are refused.
+- **Death during a countdown cancels it**; titles are cleared on every outcome.
+- **`/tpareload` is all-or-nothing**: config and messages are validated before anything goes live;
+  invalid startup values fall back to defaults with a clear log line instead of being silently coerced.
+- **`features.statistics` and `features.bstats` are honoured** (bStats only starts when enabled).
+- **Player names can't inject MiniMessage** formatting or click/hover actions into messages.
+- **Cooldowns show at least 1 second** while active, and all timing uses a monotonic clock.
+- **Update checker**: pre-release tags compare correctly (SemVer) and it stops cleanly on disable.
+- **Daily stats reset at the calendar day**, and the expiry/cleanup intervals use the right units.
+- **`$` is allowed in `messages.yml`**; `/tpainfo` reports heap figures accurately.
+
+### Tested
+- Full bot suite (40 scenarios, LuckPerms permission checks included) and stress gates pass on
+  **Paper 26.4** and **Folia 26.3** (Java 25). Paper/Folia 1.21.x are expected to work but were not re-tested.
+
 ---
 
 ## [1.6.2] - 2026-09-17

@@ -8,45 +8,41 @@ YoTPA is a lightweight and powerful teleport request plugin with adaptive perfor
 [![Build](https://github.com/PhyschicWinter9/YoTPA/actions/workflows/ci.yml/badge.svg)](https://github.com/PhyschicWinter9/YoTPA/actions/workflows/ci.yml)
 [![GitHub release (latest by date)](https://img.shields.io/github/v/release/PhyschicWinter9/YoTPA)](https://github.com/PhyschicWinter9/YoTPA/releases)
 [![GitHub all releases](https://img.shields.io/github/downloads/PhyschicWinter9/YoTPA/total)](https://github.com/PhyschicWinter9/YoTPA/releases)
-[![Paper API](https://img.shields.io/badge/Paper--API-1.21.5-yellow)](https://papermc.io/)
+[![Paper API](https://img.shields.io/badge/Paper--API-1.21.11%2B-yellow)](https://papermc.io/)
 [![JDK](https://img.shields.io/badge/JDK-21-red)](https://www.oracle.com/java/technologies/downloads/#java21)
-[![Kotlin](https://img.shields.io/badge/Kotlin-2.1.20-blue)](https://kotlinlang.org/)
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.3.0-blue)](https://kotlinlang.org/)
 
 ## Features
 
 ### Adaptive Performance System
-The plugin automatically detects your server's available RAM and optimizes itself accordingly - zero configuration needed!
+The plugin reads the JVM's maximum heap (`-Xmx`, not physical RAM) at startup and picks a mode accordingly - zero configuration needed! Thresholds: ≤ 768 MB → ULTRA_LIGHT, ≤ 1536 MB → LIGHT, ≤ 3072 MB → BALANCED, above → HIGH_PERFORMANCE. Changing the mode requires a restart.
 
 **4 Performance Modes:**
-- **ULTRA_LIGHT** - For 512 MB - 1 GB RAM (Free/Cheap VPS)
+- **ULTRA_LIGHT** - Max heap up to 768 MB (Free/Cheap VPS)
     - No async executor (Bukkit scheduler only)
     - Minimal caching
     - 30s expiration checks
     - Best for: 5-10 players, minimal plugins
 
-- **LIGHT** - For 1-2 GB RAM (Low-end servers)
+- **LIGHT** - Max heap up to 1.5 GB (Low-end servers)
     - 2 executor threads
     - Moderate caching
     - 20s expiration checks
     - Best for: 10-15 players, light plugins
 
-- **BALANCED** - For 2-4 GB RAM (Mid-range servers)
+- **BALANCED** - Max heap up to 3 GB (Mid-range servers)
     - 3 executor threads
     - Full caching
     - 10s expiration checks
     - Best for: 15-25 players, moderate plugins
 
-- **HIGH_PERFORMANCE** - For 4+ GB RAM (High-end servers)
+- **HIGH_PERFORMANCE** - Max heap above 3 GB (High-end servers)
     - 4 executor threads
     - Full caching
     - 5s expiration checks
     - Best for: 25+ players, any plugins
 
-**Performance Benefits:**
-- 30-70% less memory usage
-- 25-60% less CPU usage
-- Up to 83% faster maintenance tasks
-- Dynamic cache and threading optimization
+**Performance approach:** smaller modes use fewer threads, smaller caches and less frequent maintenance. (No benchmark figures are published for these modes yet.)
 
 ### Core Features
 
@@ -57,8 +53,8 @@ The plugin automatically detects your server's available RAM and optimizes itsel
 - **Custom Sound Effects** - Fully customizable audio feedback using Minecraft's sound registry
 - **Config Validation** - Prevents server crashes from broken configs with detailed error messages
 - **Permission System** - Fine-grained access control
-- **Request Management** - Toggle receiving requests, cancel outgoing requests
-- **Multi-Threading Support** - Thread-safe for 500+ concurrent players
+- **/back** - Return once to your pre-teleport or death location (session-only, single use)
+- **Thread-Safe Design** - Built for Paper and Folia's regionized threading
 - **Customizable Messages** - Fully localizable and configurable messages
 
 ### Internationalization (NEW in 1.4.0+)
@@ -98,7 +94,7 @@ Full sound list: https://minecraft.wiki/w/Sounds.json
 ### Performance Monitoring
 
 Use `/tpainfo` to view real-time statistics:
-- Current performance mode (auto-detected based on RAM)
+- Current performance mode (auto-detected from max JVM heap)
 - Optimization level and settings
 - Active requests and ongoing teleports
 - Memory usage statistics
@@ -300,11 +296,11 @@ teleport:
 ### Performance Settings
 
 - **performance.mode** - Controls how the plugin optimizes itself
-    - **AUTO** - Automatically detects RAM and selects best mode (RECOMMENDED)
-    - **ULTRA_LIGHT** - For 512 MB - 1 GB RAM servers
-    - **LIGHT** - For 1-2 GB RAM servers
-    - **BALANCED** - For 2-4 GB RAM servers
-    - **HIGH_PERFORMANCE** - For 4+ GB RAM servers
+    - **AUTO** - Picks a mode from the max JVM heap (RECOMMENDED)
+    - **ULTRA_LIGHT** - Max heap up to 768 MB
+    - **LIGHT** - Max heap up to 1.5 GB
+    - **BALANCED** - Max heap up to 3 GB
+    - **HIGH_PERFORMANCE** - Max heap above 3 GB
 
 The plugin will automatically adjust:
 - Thread pool size
@@ -328,8 +324,8 @@ All sounds use Minecraft's sound registry format:
 
 ### Feature Toggles
 
-- **statistics** - Enable or disable statistics tracking (used by `/tpastats`)
-- **bstats** - Enable or disable bStats metrics (helps developers)
+- **statistics** - Enable or disable local request counters; when off, `/tpastats` reports that statistics are disabled. Counters are in-memory and reset on restart.
+- **bstats** - Enable or disable bStats metrics (helps developers). Read at startup only — **restart required** after changing it. The global bStats opt-out in `plugins/bStats/config.yml` is also honoured.
 - **titles** - Enable or disable title animations during countdown
 - **sounds** - Enable or disable all sound effects
 
@@ -387,17 +383,16 @@ Using previous configuration.
 
 | Command | Description | Permission |
 | :------ | :---------- | :--------- |
-| `/tpa <player>` | Request to teleport to another player | `yotpa.tpa` |
-| `/tpaccept` | Accept a pending teleport request | `yotpa.tpaccept` |
-| `/tpadeny` | Deny a pending teleport request | `yotpa.tpadeny` |
-| `/tpahere <player>` | Request a player to teleport to you | `yotpa.tpahere` |
-| `/tpacancel` | Cancel your outgoing teleport request | `yotpa.tpacancel` |
-| `/tpatoggle` | Toggle receiving teleport requests | `yotpa.tpatoggle` |
+| `/tpa <player>` | Request to teleport to another player | `yotpa.use` |
+| `/tpaccept` | Accept a pending teleport request | `yotpa.use` |
+| `/tpadeny` | Deny a pending teleport request | `yotpa.use` |
+| `/tpahere <player>` | Request a player to teleport to you | `yotpa.use` |
+| `/back` | Return to your previous location (single use) | `yotpa.back` |
 | `/tpareload` | Reload the plugin configuration | `yotpa.reload` |
 | `/tpainfo` | View plugin information and statistics | `yotpa.info` |
 | `/tpastats` | View teleport statistics | `yotpa.stats` |
 
-**Default:** All permissions are granted to all players by default.
+**Default:** `yotpa.use` and `yotpa.back` are granted to everyone; `yotpa.reload`, `yotpa.info`, `yotpa.stats`, `yotpa.admin` and the `yotpa.bypass.*` nodes default to operators.
 
 ## Detailed Commands
 
@@ -507,50 +502,6 @@ Request another player to teleport to your location.
 
 ---
 
-### TPACancel Command
-
-Cancel your outgoing teleport request.
-
-```
-/tpacancel
-```
-
-No parameters required - cancels your most recent outgoing request.
-
-**Examples:**
-```
-/tpacancel    # Cancel your pending request
-```
-
-**Notes:**
-- Only works if you have an active outgoing request
-- The target player will be notified that the request was cancelled
-- Useful if you sent a request by mistake
-
----
-
-### TPAToggle Command
-
-Toggle whether you want to receive teleport requests.
-
-```
-/tpatoggle
-```
-
-No parameters required - toggles your request reception status.
-
-**Examples:**
-```
-/tpatoggle    # Toggle receiving teleport requests on/off
-```
-
-**Notes:**
-- When toggled off, other players cannot send you teleport requests
-- You will receive a message showing your current status
-- Your setting persists across server restarts
-
----
-
 ### TPAReload Command
 
 Reload the plugin configuration with validation.
@@ -594,7 +545,7 @@ No parameters required - displays plugin information.
 ```
 
 **Shows:**
-- Current performance mode (auto-detected based on RAM)
+- Current performance mode (auto-detected from max JVM heap)
 - Optimization level and settings
 - Active teleport requests
 - Ongoing teleports
@@ -643,9 +594,9 @@ YoTPA is built with performance in mind:
 - **Thread-Safe** - No lag from concurrent operations using ConcurrentHashMap
 - **Memory Efficient** - Adapts to your server's resources automatically
 - **Async Operations** - Non-blocking task execution
-- **Lock-Free** - No race conditions or deadlocks
+- **Non-Blocking** - No locks held on server threads
 
-Tested and optimized for servers with **500+ concurrent players**.
+Live load testing is tracked as open verification work; no concurrent-player figure is claimed.
 
 ## How to Contribute
 

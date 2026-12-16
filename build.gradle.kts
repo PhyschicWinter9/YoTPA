@@ -5,7 +5,7 @@ plugins {
 }
 
 object VersionConfig {
-    const val PLUGIN_VERSION = "1.6.2"
+    const val PLUGIN_VERSION = "1.7.0"
 }
 
 group = "com.relaxlikes"
@@ -29,6 +29,15 @@ dependencies {
     compileOnly("net.kyori:adventure-api:4.20.0")
     compileOnly("net.kyori:adventure-text-minimessage:4.20.0")
     implementation("org.bstats:bstats-bukkit:3.1.0")
+
+    // Deterministic regression tests for the Bukkit-free core (no server needed).
+    // paper-api is test-only here too so tests can build Location/Adventure values.
+    testImplementation(kotlin("test"))
+    testImplementation("io.papermc.paper:paper-api:1.21.11-R0.1-SNAPSHOT")
+}
+
+tasks.test {
+    useJUnitPlatform()
 }
 
 tasks {
@@ -69,7 +78,8 @@ tasks.processResources {
     val props = mapOf("version" to version)
     inputs.properties(props)
     filteringCharset = "UTF-8"
-    filesMatching(listOf("plugin.yml", "messages.yml")) {
+    // Only plugin.yml carries ${version}; messages.yml is copied verbatim so admins may use "$" in text
+    filesMatching("plugin.yml") {
         expand(props)
     }
 }

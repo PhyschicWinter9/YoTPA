@@ -472,16 +472,15 @@ per server.
 | User changes preserved | ✅ `bot-test/config.js` untouched |
 | No unauthorized Git or release operations | ✅ nothing staged, committed, pushed or tagged |
 
-**READY FOR A RELEASE DECISION, WITH DOCUMENTED LIMITS** (after one short confirmation run, below). No known production defect; every required
+**READY FOR A RELEASE DECISION, WITH DOCUMENTED LIMITS.** No known production defect; every required
 functional, permission and stress gate passed on Paper 26.4 and Folia 26.3. Before the release notes may
 claim Folia *cross-region* safety, DEBT-03 needs the region evidence; without it, claim Folia 26.3 as tested
 for functionality and stress only. 1.21.x stays assumed (historical pass only), and the release workflow
 (DEBT-06b) is first exercised by the tag itself.
 
-**Confirmation run still owed:** the H-10 fixes changed the harness after the 40/40 runs (placement reply matching
-and the B5 denial match). Before relying on the suite again, run `--only="no permission"` on both platforms and
-`--only="Large distance"` on Folia (that run also yields the `REGION VERDICT` for DEBT-03). Production code and the
-deployed JAR are unaffected.
+**Confirmation run (H-10), done 2026-12-16:** `--only="no permission"` 1/1 on Paper and Folia;
+`--only="Large distance"` 2/2 on Paper and Folia (user output). The `REGION VERDICT` lines were not provided, so
+DEBT-03 stays open.
 
 **Proposed next version:** **1.7.0**, a minor bump. Rationale: three intentional behaviour changes
 (exact-name targeting, countdown cancelled by other plugins' teleports, cooldown survives reconnect),

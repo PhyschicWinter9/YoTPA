@@ -5,7 +5,7 @@ plugins {
 }
 
 object VersionConfig {
-    const val PLUGIN_VERSION = "1.6.2"
+    const val PLUGIN_VERSION = "1.7.0"
 }
 
 group = "com.relaxlikes"

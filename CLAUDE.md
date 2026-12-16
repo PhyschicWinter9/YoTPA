@@ -12,7 +12,7 @@ countdown, `/back` (return to pre-teleport or death location), cooldowns, full M
 i18n, an adaptive performance system, bStats analytics, and a GitHub-release update checker.
 
 - **Author**: PhyschicWinter9 & VIBEs Coding XD
-- **Current version**: 1.6.2 (single source of truth: `VersionConfig.PLUGIN_VERSION` in `build.gradle.kts`)
+- **Current version**: 1.7.0 (single source of truth: `VersionConfig.PLUGIN_VERSION` in `build.gradle.kts`)
 - **GitHub**: https://github.com/PhyschicWinter9/YoTPA · **Modrinth**: https://modrinth.com/plugin/yotpa
 - **bStats plugin ID**: 25926
 
@@ -401,6 +401,10 @@ must exist for users to be notified, and its tag must be `v<semver>`.
 - **1.6.2** (2026-09-17) — Paper 26.3 ("Wilderness Bound") compatibility verification. No code
   changes: API-surface audit found nothing affected, clean build against the same 1.21.11 floor,
   and a real boots-clean runtime pass on a Paper 26.3 alpha build under JDK 25.
+- **1.7.0** (2026-12-16) — Stability & Reliability Update: 42-finding audit fixed (request
+  expiry, single-completion teleports, `/back` history, all-or-nothing reload, toggles, message
+  escaping, monotonic timing, SemVer update check); exact-name targeting, countdown cancelled by any
+  teleport, request cooldown kept across reconnect. Full bot suite + stress on Paper 26.4 / Folia 26.3.
 
 ### Explicitly deferred (next up, in rough order)
 

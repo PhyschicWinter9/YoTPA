@@ -539,3 +539,14 @@ run by the user; panel access was read-only except for the authorized actions in
 - **Artifact identity:** the Folia copy of `plugins/YoTPA-1.6.2.jar` (downloaded read-only) has SHA-256
   `a8c44a03…`; extracted, it is byte-identical to today's clean build. Paper's copy has the same size and the same
   22:00 install time.
+
+## 12. Final Phase 1 status (2026-12-16)
+
+**READY FOR A RELEASE DECISION, WITH DOCUMENTED LIMITS.** Baseline `dev/stability` at `b09e7de`; CI
+(`ci.yml`: build, 46 JUnit tests, offline harness tests) succeeded on GitHub Actions at `5ac0e2a` and `b09e7de`.
+Findings: 18 FV / 17 FRU / 1 PF / 2 AL / 4 DEF = 42 (§3). Open debt: DEBT-02 (partial: invalid-config reload,
+`features.*` toggles, shutdown, death during a countdown, titles), DEBT-03 (Folia region ownership unproven),
+DEBT-06b (release publication first runs on the tag), and 1.21.x not re-tested. Newly noted, pre-existing and
+outside the 42: `jar` and `shadowJar` both write `build/libs/YoTPA-<v>.jar`; `clean build` yields the shadow JAR,
+so the release asset is checked after publishing. Release preparation for 1.7.0: `doc/release/YoTPA-1.7.0-Release-Proposal.md`
+(not applied). Phase 02 not started.
